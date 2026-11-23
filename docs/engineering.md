@@ -74,7 +74,7 @@ HTTP / SSE           src/api.py, src/api_conversations.py, src/api_fortune.py
 
 ### 3.3 权限分级
 
-- 内置 7 个工具全部是 `READ`（`src/tool_policy.py` 的 `BUILTIN_TIERS`）：
+- 内置 8 个工具全部是 `READ`（`src/tool_policy.py` 的 `BUILTIN_TIERS`）：
   `search_classics` / `fetch_chunk` / `list_books` / `search_terms` /
   `draw_bazi` / `draw_astro` / `draw_tarot` 都是纯函数，重复调用无副作用。
 - 外部 MCP 工具**默认 `SIDE_EFFECT`**，只有配置文件 `read_only` 里显式声明的才是 `READ`

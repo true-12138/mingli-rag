@@ -675,6 +675,8 @@ uvicorn api:app --app-dir src --host 0.0.0.0 --port 8000
 | `POST` | `/v1/runs/{run_id}/feedback` | 好评/差评，差评可带 `expected_answer` |
 | `GET` | `/v1/memories` | 长期记忆列表（当前匿名用户，最多 200 条） |
 | `DELETE` | `/v1/memories/{id}` | 删除一条长期记忆；不存在或不属于本人返回 404 |
+| `GET` | `/v1/chart-records` | 看过的盘：只有摘要、类型与会话归属，不含重算参数与出生信息 |
+| `DELETE` | `/v1/chart-records/{id}` | 删除一条看盘记录；不存在或不属于本人返回 404 |
 | `POST` | `/v1/fortune/bazi` | 八字：四柱、五行、大运（纯计算，不调模型） |
 | `POST` | `/v1/fortune/astro` | 本命盘：行星黄经、整宫制宫位、相位（`ephem`） |
 | `POST` | `/v1/fortune/tarot` | 生成牌面；不传 `seed` 时服务端定一个并返回，客户端回传即可复现 |
@@ -1015,7 +1017,7 @@ python scripts/demo_closed_loop.py
 
 ### 6.3 MCP server / client（v1.6 + v1.8）
 
-`src/mcp_server.py` 把 Agent 的 7 个工具按 MCP 暴露出去，Claude Desktop、Cursor 或自建 MCP client 可以发现并调用：
+`src/mcp_server.py` 把 Agent 的 8 个工具按 MCP 暴露出去，Claude Desktop、Cursor 或自建 MCP client 可以发现并调用：
 
 | 工具 | 作用 |
 |---|---|
@@ -1053,7 +1055,7 @@ Claude Desktop 配置（`%APPDATA%\Claude\claude_desktop_config.json`）：
 
 `src/mcp_client.py` 是反方向：连别人的 MCP server，把它的工具当成自己的工具。
 挂上之后这些工具会进 function calling 的 schema，名字加 `mcp__<server>__` 前缀，
-调用仍然走 `tools.call`，所以 trace、错误格式、步数预算和内置 7 个工具完全一致。
+调用仍然走 `tools.call`，所以 trace、错误格式、步数预算和内置 8 个工具完全一致。
 
 配置文件默认读仓库根目录的 `mcp_servers.json`（`MINGLI_MCP_CONFIG` 可覆盖），
 **不配置就完全不联网、不起子进程**：
@@ -1115,11 +1117,22 @@ GET    /v1/memories           # 列出当前匿名用户的记忆
 DELETE /v1/memories/{id}      # 删除自己的某条记忆（别人的返回 404）
 ```
 
+**看过的盘**（`chart_records`）：整体解读或带盘追问结束后落一条记录，只存
+「重算参数 + 一行摘要」——参数按盘种白名单取（八字去掉 solar/lunar 展示字段，
+相术的自述特征不落库），不存整张盘。下一轮解读时摘要进 prompt 的「认指代」区，
+**不作为回答证据**，也不会变成 citation；同一会话同一张盘只留一条。
+
+```bash
+GET    /v1/chart-records      # 列表只回摘要/类型/会话归属，不回参数
+DELETE /v1/chart-records/{id} # 删除自己的一条
+DELETE /v1/conversations/{id} # 删会话时记录随数据库级联一起删
+```
+
 **边界**：不做向量记忆、自动遗忘、跨用户共享；抽取/摘要失败静默跳过，不影响回答；这两步的 token 不计入当次 `runs` 记录。
 
 ### 6.5 有副作用的工具怎么放行（v1.9）
 
-内置的 7 个工具全部只读，外部 MCP 工具默认按 `SIDE_EFFECT` 处理：模型可以提议调用，
+内置的 8 个工具全部只读，外部 MCP 工具默认按 `SIDE_EFFECT` 处理：模型可以提议调用，
 但权限层不会执行，只回一条 `requires_confirmation`。这条被拦下的调用会落库，
 前端把它渲染成一张「待确认」卡片，用户明确点「允许一次」才真正执行：
 
@@ -1162,7 +1175,7 @@ POST /v1/actions/{id}/reject        # 拒绝后不可再确认
 │   ├── llm.py                 # 异步 LLM 客户端：多 key 轮询、per-key 并发池、流式 tool_calls
 │   ├── answer_stream.py       # 从流式 json_object 里增量解出 answer 字段
 │   ├── sse.py                 # SSE 帧 / 心跳 / 断连取消
-│   ├── mcp_server.py          # MCP：把 7 个工具暴露给 Claude Desktop / Cursor
+│   ├── mcp_server.py          # MCP：把 8 个工具暴露给 Claude Desktop / Cursor
 │   ├── mcp_client.py          # MCP client：挂载外部 server，工具进 function calling
 │   ├── guards.py              # Bearer 鉴权 + 并发信号量（线程版 + SSE 异步版）
 │   ├── observability.py       # request-id、JSON 日志、Prometheus 指标
@@ -1267,7 +1280,7 @@ POST /v1/actions/{id}/reject        # 拒绝后不可再确认
 - **v1.3（已完成，11/03）**：多轮对话（追问改写 + 历史裁剪 + 引用隔离）、数据中台 MVP（版本/血缘/质量门）、评测中台 MVP（16 个 run、逐题明细、回归门）
 - **v1.4（已完成，11/03）**：FastAPI `/chat` `/retrieve` `/trace` `/health`、并发信号量、可选 Bearer token、token 用量旁路采集、Dockerfile + compose、10 条 API 测试、CI 跑全量 42 条测试
 - **v1.5（已完成，11/04）**：界面按「面向访客」重做——只留问古籍 / 排盘两页，引用改成可展开的原文出处，加可点追问与拒答说明；检索后端、轨迹和中台收进 `?admin=1` 维护页
-- **v1.6（已完成，11/06）**：MCP server——7 个工具按 MCP 暴露（stdio + streamable-http），schema 由类型注解生成；修掉启动信息污染 stdout 导致客户端解析失败的问题
+- **v1.6（已完成，11/06）**：MCP server——8 个工具按 MCP 暴露（stdio + streamable-http），schema 由类型注解生成；修掉启动信息污染 stdout 导致客户端解析失败的问题
 - **v1.8（已完成，11/07）**：30 条 Agent 与 20 条多轮评测真跑（旧 JSON ReAct：单 21/30、多 27/30；多轮 19/20、18/20），P50/P95 + token 报表，结果写入 `code_commit` / `tasks_sha256`；补 `_chat` 空响应、引用契约、拒答判定三组回归测试
 - **D2（已完成，11/07）**：工具协议换成原生 function calling，单/多 Agent 共用 `src/tool_loop.py`；30 题零报错（单 23/30、多 26/30）；修复 JSON 模式提示词缺 `json` 关键字导致的多 Agent 400；429/5xx 有限重试
 - **D3 后端（已完成，11/08）**：逐 token 流。`src/llm.py`（异步、多 key、per-key 并发池、流式 tool_calls 拼装）、`src/answer_stream.py`（从流式 `json_object` 增量解出 `answer`）、`tool_loop.arun`、`rag/agent/agent_multi.answer_stream`、`/chat/stream` 与 `/v1/conversations/{id}/chat/stream`；SSE 契约 `step/stage/delta/done/error`，15s 心跳，断连取消后台任务

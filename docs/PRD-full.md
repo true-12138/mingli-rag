@@ -190,7 +190,7 @@
 | ID | 优先级 | 需求 | 验收口径 | 状态 |
 |---|---|---|---|---|
 | R8 | P1 | 有副作用的工具必须一次性授权 | 一次性、绑定参数、600s、原子消费 | ✅ |
-| R10 | P1 | MCP server：7 个工具对外暴露 | stdio + streamable-http；stdout 干净 | ✅ |
+| R10 | P1 | MCP server：8 个工具对外暴露 | stdio + streamable-http；stdout 干净 | ✅ |
 | R11 | P1 | MCP client：挂载外部 server | 前缀；allow / read_only / deny | ✅ |
 | R12 | P1 | MCP HTTP 传输鉴权 | 无 / 错 token 401 | ✅ |
 
@@ -400,7 +400,7 @@
 
 #### R10–R12 · MCP：既能被调用，也能调用别人（P1 · ✅）
 
-- server 暴露 7 个工具：`search_classics`、`fetch_chunk`、`list_books`、`search_terms`、`draw_bazi`、`draw_astro`、`draw_tarot`；支持 stdio 与 streamable-http；stdio 不污染 stdout。
+- server 暴露 8 个工具：`search_classics`、`fetch_chunk`、`list_books`、`search_terms`、`draw_bazi`、`draw_astro`、`draw_tarot`、`draw_name`；支持 stdio 与 streamable-http；stdio 不污染 stdout。
 - client 从配置挂载外部 server，工具名加 `mcp__<server>__<tool>` 前缀，合并进 function calling；策略 `allow` / `read_only` / `deny`。
 - 单个 server 失败不影响本地工具；没配置就不起子进程、不发网络请求。
 - HTTP transport 设置 `MINGLI_MCP_TOKEN` 后要求 Bearer；缺失 / 错误 401；共享密钥不是 OAuth，改 token 需重启。

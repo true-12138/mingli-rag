@@ -3,11 +3,11 @@
 
 和 `mcp_server.py` 是相反方向：
 
-    mcp_server.py   本项目 → 把 7 个工具按 MCP 暴露出去（给 Claude Desktop / Cursor）
+    mcp_server.py   本项目 → 把 8 个工具按 MCP 暴露出去（给 Claude Desktop / Cursor）
     mcp_client.py   本项目 → 连别人的 MCP server，把它的工具当成自己的工具
 
 挂载后，外部工具会出现在 function calling 的 schema 里，名字统一加
-`mcp__<server>__` 前缀（避免和内置 7 个工具撞名）；调用仍走 `tools.call`，
+`mcp__<server>__` 前缀（避免和内置 8 个工具撞名）；调用仍走 `tools.call`，
 所以 trace、错误格式、步数预算和内置工具完全一致。
 
 外部 server 由配置文件声明，不配置就完全不联网、不启动进程——默认关闭。
