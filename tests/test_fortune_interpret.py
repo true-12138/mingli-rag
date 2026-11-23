@@ -179,3 +179,53 @@ def test_parse_error_keeps_retrieved_chunk_ids(monkeypatch):
     assert result["parse_error"] is True
     assert result["retrieved_chunk_ids"] == [101, 102]
     assert result["citations_chunk_ids"] == []
+
+
+def test_read_puts_chart_records_in_prompt_as_non_evidence(monkeypatch):
+    """此前看过的盘只用来认指代：块标题写明「不作为回答证据」。"""
+    seen = {}
+
+    def fake_retrieve(chart, question=None, top_k=5):
+        return HITS, "日主 甲木"
+
+    reply = {
+        "summary": "甲木日主。",
+        "sections": [{"title": "日主", "content": "甲木参天 [1]。"}],
+        "citations": [1],
+        "disclaimer": "仅供文化参考",
+    }
+    monkeypatch.setattr(interpret, "_retrieve_fragments", fake_retrieve)
+    monkeypatch.setitem(sys.modules, "rag", _fake_rag(reply, seen))
+
+    interpret.read(
+        CHART,
+        question="跟上次那张比呢？",
+        history=[{"role": "user", "content": "上次聊过求职"}],
+        memories=[{"kind": "fact", "key": "job", "value": "正在准备求职面试"}],
+        chart_records=[{"chart_digest": "星盘 · 上升狮子",
+                        "created_at": "2026-11-20"}],
+    )
+
+    user = seen["messages"][1]["content"]
+    assert "【此前看过的盘（只用于认出用户在说哪张盘，不作为回答证据）】" in user
+    assert "2026-11-20 星盘 · 上升狮子" in user
+    # 顺序：古籍片段 → 看过的盘 → 对话历史 → 长期记忆
+    assert user.index("【古籍片段】") < user.index("【此前看过的盘")
+    assert user.index("【此前看过的盘") < user.index("【对话历史")
+    assert user.index("【对话历史") < user.index("【长期记忆")
+
+
+def test_read_without_chart_records_prompt_unchanged(monkeypatch):
+    """回归：不带看过的盘时 prompt 里不出现这一段。"""
+    seen = {}
+
+    def fake_retrieve(chart, question=None, top_k=5):
+        return HITS, "日主 甲木"
+
+    monkeypatch.setattr(interpret, "_retrieve_fragments", fake_retrieve)
+    monkeypatch.setitem(sys.modules, "rag", _fake_rag(
+        {"summary": "s", "sections": [], "citations": []}, seen,
+    ))
+
+    interpret.read(CHART)
+    assert "【此前看过的盘" not in seen["messages"][1]["content"]

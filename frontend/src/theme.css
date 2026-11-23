@@ -3017,11 +3017,49 @@ button {
   color: var(--faint);
 }
 
+/* 页面分区：长期记忆 / 测算记录。细线压住标题，不做卡片。 */
+.mem-section {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 10px;
+  margin: 30px 0 0;
+  padding-bottom: 8px;
+  border-bottom: 1px solid var(--rule);
+}
+
+.mem-section__title {
+  margin: 0;
+  font-family: var(--serif);
+  font-size: 13.5px;
+  font-weight: normal;
+  letter-spacing: 0.16em;
+  color: var(--ink);
+}
+
+.mem-section__count {
+  font-family: var(--mono);
+  font-size: 10.5px;
+  color: var(--faint);
+}
+
+.mem-section__note {
+  margin-left: auto;
+  font-size: 10.5px;
+  letter-spacing: 0.04em;
+  color: var(--faint);
+}
+
 .mem-list {
   list-style: none;
-  margin: 8px 0 0;
+  margin: 0;
   padding: 0;
-  border-top: 1px solid var(--rule);
+}
+
+.mem__links {
+  display: flex;
+  gap: 8px;
+  margin-top: 10px;
 }
 
 .mem {

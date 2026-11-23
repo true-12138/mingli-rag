@@ -24,6 +24,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
+import chart_memory  # noqa: E402
+
 DISCLAIMER = (
     "以上为传统文化视角的说明，仅供文化研究与娱乐参考，不是预测，"
     "不构成医疗、法律、投资或人生决策建议。"
@@ -38,7 +40,7 @@ SYSTEM_PROMPT = """你是古籍文化解读助手，负责用传统文化视角�
 5. 不评判好坏，讲结构和偏向：这个配置擅长什么、在哪里容易卡住、可以怎么用。不给改运、消灾、转运类建议。
 6. 用户给了具体问题，就正面回答这个问题：summary 就是对这个问题的回答，sections 围绕它展开。**不管问什么都把整张盘从头讲一遍是错误回答**——那等于没看问题。只有用户没给问题时，才做整体解读。
 7. 涉及健康、法律、投资的问题，明确说明这超出解读范围，建议找专业人士。
-8. 【对话历史】【长期记忆】只用于个性化与理解指代：可以据此调整称呼、侧重点和追问方向，**不能当作证据**——不得据此下因果断言（"因为你上周提到求职焦虑，所以今年一定…"是错误写法），citations 仍然只能来自【古籍片段】。用户此前说过的事可以用「你之前提过」带一句，但不要复述敏感细节。
+8. 【此前看过的盘】【对话历史】【长期记忆】只用于个性化与理解指代：可以据此认出用户说的是哪张盘、调整称呼、侧重点和追问方向，**不能当作证据**——不得据此下因果断言（"因为你上周提到求职焦虑，所以今年一定…"是错误写法），citations 仍然只能来自【古籍片段】。用户此前说过的事可以用「你之前提过」带一句，但不要复述敏感细节。
 
 只输出 JSON，不要输出 JSON 以外的文字：
 {
@@ -302,7 +304,7 @@ def _attach_citations(data, hits):
 
 
 def read(chart, question=None, user_note=None, temperature=0.7, api_key=None,
-         top_k=5, memories=None, history=None):
+         top_k=5, memories=None, history=None, chart_records=None):
     """生成解读。返回 {summary, sections, disclaimer, kind, citations...}。
 
     Args:
@@ -313,6 +315,8 @@ def read(chart, question=None, user_note=None, temperature=0.7, api_key=None,
         top_k: 检索几段古籍作为解读材料。检索失败不影响解读。
         memories: 用户的长期记忆（ORM 行或 dict）。只用于个性化，不是证据。
         history: 最近几轮对话，只用于理解指代与延续语气，不是证据。
+        chart_records: 此前看过的盘（ChartRecord 行或 dict），用于认出指代，
+            同样不是证据。
     """
     kind = chart.get("kind", "")
     if kind not in SECTION_HINTS:
@@ -340,8 +344,11 @@ def read(chart, question=None, user_note=None, temperature=0.7, api_key=None,
         parts.append("【古籍片段】\n" + build_context(hits))
     else:
         parts.append("【古籍片段】\n（本轮没有检索到可用片段，不要引用任何古籍。）")
-    # 历史与记忆只影响个性化，不是证据：块标题本身已写明这一点，
-    # 引用编号仍然只能来自上面的【古籍片段】。
+    # 「此前看过的盘」、历史与记忆只影响个性化，不是证据：块标题本身已写明
+    # 这一点，引用编号仍然只能来自上面的【古籍片段】。
+    records_text = chart_memory.history_block(chart_records)
+    if records_text:
+        parts.append(records_text)
     if history or memories:
         from conversation import history_block, memory_block, normalize_history
 

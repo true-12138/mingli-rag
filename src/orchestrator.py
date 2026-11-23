@@ -39,6 +39,9 @@ class TurnContext:
     question: str | None = None
     history: list = field(default_factory=list)
     memories: list = field(default_factory=list)
+    # 看过的盘（ChartRecord 行或 dict）：只用来认出「上次那张盘」，
+    # 进 prompt 时明确标注不作为回答证据。
+    chart_records: list = field(default_factory=list)
     task: str = "ask"
 
     @property
@@ -60,7 +63,7 @@ def route(task, chart=None) -> str:
 
 
 def prepare(chart=None, *, question=None, history=None, memories=None,
-            task="ask") -> TurnContext:
+            chart_records=None, task="ask") -> TurnContext:
     """校验并装配一轮上下文。盘面不合法时按「没有盘」处理（除非 task=read）。"""
     chart = chart_context.normalize(chart) if chart else None
     if task == "read" and chart is None:
@@ -70,6 +73,7 @@ def prepare(chart=None, *, question=None, history=None, memories=None,
         question=(str(question).strip() or None) if question else None,
         history=list(history or []),
         memories=list(memories or []),
+        chart_records=list(chart_records or []),
         task="read" if task == "read" else "ask",
     )
 
@@ -113,6 +117,7 @@ def read(ctx: TurnContext, *, api_key=None, top_k=5) -> dict[str, Any]:
         question=ctx.question,
         history=ctx.history,
         memories=ctx.memories,
+        chart_records=ctx.chart_records,
         api_key=api_key,
         top_k=top_k,
     )

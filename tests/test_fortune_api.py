@@ -92,12 +92,13 @@ def test_read_recomputes_chart_from_params(client, monkeypatch):
     captured = {}
 
     def fake_read(chart, question=None, user_note=None, temperature=0.7, api_key=None,
-                  top_k=5, memories=None, history=None):
+                  top_k=5, memories=None, history=None, chart_records=None):
         captured["chart"] = chart
         captured["question"] = question
         captured["key"] = api_key
         captured["memories"] = memories
         captured["history"] = history
+        captured["chart_records"] = chart_records
         return {
             "kind": chart["kind"],
             "summary": "测试解读",
@@ -122,9 +123,10 @@ def test_read_recomputes_chart_from_params(client, monkeypatch):
     # 追问与摘要随解读一起返回：追问零模型调用，摘要是落库用的认盘字段
     assert body["followups"]
     assert body["chart_digest"].startswith("塔罗")
-    # 没带 X-Anonymous-Id 就不碰库，按无记忆解读
+    # 没带 X-Anonymous-Id 就不碰库，按无记忆解（也认不到此前看过的盘）
     assert captured["memories"] == []
     assert captured["history"] == []
+    assert captured["chart_records"] == []
     chart = captured["chart"]
     assert chart["kind"] == "tarot"
     assert [c["position"] for c in chart["cards"]] == ["整体提示"]

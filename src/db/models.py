@@ -65,6 +65,12 @@ class User(Base):
         cascade="all, delete-orphan",
         passive_deletes=True,
     )
+    chart_records = relationship(
+        "ChartRecord",
+        back_populates="user",
+        cascade="all, delete-orphan",
+        passive_deletes=True,
+    )
     favorites = relationship(
         "Favorite",
         back_populates="user",
@@ -105,6 +111,13 @@ class Conversation(Base):
         cascade="all, delete-orphan",
         passive_deletes=True,
         order_by="Run.created_at",
+    )
+    chart_records = relationship(
+        "ChartRecord",
+        back_populates="conversation",
+        cascade="all, delete-orphan",
+        passive_deletes=True,
+        order_by="ChartRecord.created_at",
     )
 
 
@@ -363,6 +376,41 @@ class Favorite(Base):
     created_at = Column(DateTime(timezone=True), nullable=False, default=utcnow)
 
     user = relationship("User", back_populates="favorites")
+
+
+class ChartRecord(Base):
+    """用户看过的盘：只存「参数 + 摘要」，不存整盘。
+
+    合规边界（用户 B 点拍板）：
+    - `params_json` 只放**重算这张盘所必需的参数**（出生年月日时、性别、塔罗
+      seed 这类），不放完整排盘结果，也不放面相/手相的自述特征原文；
+    - `chart_digest` 是 chart_memory.summarize 出来的一行认盘摘要，进 prompt 时
+      也明确标注「不作为回答证据」；
+    - 随会话删除：conversation_id 有 ondelete CASCADE，删会话时这一行一起走。
+    """
+
+    __tablename__ = "chart_records"
+    __table_args__ = (
+        Index("idx_chart_records_user_created", "user_id", "created_at"),
+    )
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    user_id = Column(
+        Integer, ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    conversation_id = Column(
+        String(32),
+        ForeignKey("conversations.id", ondelete="CASCADE"),
+        nullable=True,  # 不挂在会话上的看盘也允许
+        index=True,
+    )
+    kind = Column(String(20), nullable=False)  # bazi / astro / tarot / name / physiognomy
+    params_json = Column(Text, nullable=True)
+    chart_digest = Column(String(240), nullable=False)
+    created_at = Column(DateTime(timezone=True), nullable=False, default=utcnow, index=True)
+
+    user = relationship("User", back_populates="chart_records")
+    conversation = relationship("Conversation", back_populates="chart_records")
 
 
 class QuotaLedger(Base):

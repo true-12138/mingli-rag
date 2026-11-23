@@ -21,6 +21,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from .models import (
+    ChartRecord,
     Conversation,
     Favorite,
     Feedback,
@@ -166,9 +167,91 @@ def rename_if_untitled(session: Session, conversation: Conversation, question: s
 
 
 def delete_conversation(session: Session, conversation: Conversation) -> None:
-    """删除会话。消息、运行、工具调用、反馈由数据库级联删除。"""
+    """删除会话。消息、运行、工具调用、反馈、看盘记录由数据库级联删除。"""
     session.delete(conversation)
     session.commit()
+
+
+# ---------- 看盘记录 ----------
+
+CHART_KINDS = ("bazi", "astro", "tarot", "name", "physiognomy")
+MAX_DIGEST_CHARS = 200
+
+
+def save_chart_record(
+    session: Session,
+    user: User,
+    conversation: Conversation | None,
+    kind: str,
+    params: dict | None = None,
+    chart_digest: str = "",
+    *,
+    commit: bool = True,
+) -> ChartRecord | None:
+    """记住用户看过的一张盘：只存参数与摘要，不存整盘。
+
+    同一条会话里同一张盘（同 kind 同摘要）只留一条：同一个盘追问三轮，
+    不会在「此前看过的盘」里出现三行一样的。不合法或摘要是空的就不落库。
+    """
+    digest = (chart_digest or "").strip()[:MAX_DIGEST_CHARS]
+    if kind not in CHART_KINDS or not digest:
+        return None
+    conversation_id = getattr(conversation, "id", None)
+    stmt = select(ChartRecord).where(
+        ChartRecord.user_id == user.id,
+        ChartRecord.kind == kind,
+        ChartRecord.chart_digest == digest,
+    )
+    if conversation_id:
+        stmt = stmt.where(ChartRecord.conversation_id == conversation_id)
+    else:
+        stmt = stmt.where(ChartRecord.conversation_id.is_(None))
+    existing = session.scalar(stmt)
+    if existing is not None:
+        return existing
+    record = ChartRecord(
+        user_id=user.id,
+        conversation_id=conversation_id,
+        kind=kind,
+        params_json=_json(params),
+        chart_digest=digest,
+    )
+    session.add(record)
+    if commit:
+        session.commit()
+        session.refresh(record)
+    else:
+        session.flush()
+    return record
+
+
+def list_chart_records(
+    session: Session, user_id: int, limit: int = 20
+) -> list[ChartRecord]:
+    """该用户看过的盘，最近的在前。用于记忆页展示与「此前看过的盘」。"""
+    return list(
+        session.scalars(
+            select(ChartRecord)
+            .where(ChartRecord.user_id == user_id)
+            .order_by(ChartRecord.created_at.desc(), ChartRecord.id.desc())
+            .limit(limit)
+        ).all()
+    )
+
+
+def delete_chart_record(session: Session, user_id: int, record_id: int) -> bool:
+    """删一条看盘记录；不属于该用户的一律当作不存在。会 commit。"""
+    record = session.scalar(
+        select(ChartRecord).where(
+            ChartRecord.id == record_id,
+            ChartRecord.user_id == user_id,
+        )
+    )
+    if record is None:
+        return False
+    session.delete(record)
+    session.commit()
+    return True
 
 
 # ---------- 运行记录 ----------

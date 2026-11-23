@@ -231,7 +231,7 @@ def post_name(req: NameRequest) -> dict[str, Any]:
 
 
 def _read_context(anonymous_id: str | None, conversation_id: str | None):
-    """读主题的长期记忆与本会话历史；任何一步失败都退化成「没有记忆」。
+    """读主题的长期记忆、本会话历史与此前看过的盘；任何一步失败都退化成「没有」。
 
     `/read` 是公开接口，测试里也是单独挂载路由、不一定初始化数据库：
     只有显式带了 `X-Anonymous-Id` 才碰库，且失败绝不拖垮解读本身——
@@ -239,7 +239,7 @@ def _read_context(anonymous_id: str | None, conversation_id: str | None):
     """
     anonymous_id = (anonymous_id or "").strip()[:64]
     if not anonymous_id:
-        return [], []
+        return [], [], []
     try:
         from db import repo
         from db.base import SessionLocal
@@ -247,15 +247,35 @@ def _read_context(anonymous_id: str | None, conversation_id: str | None):
         with SessionLocal() as session:
             user = repo.get_or_create_user(session, anonymous_id)
             memories = repo.list_memories(session, user.id)
+            records = repo.list_chart_records(session, user.id)
             history = []
             if conversation_id:
                 conv = repo.get_conversation(session, conversation_id, user.id)
                 if conv is not None:
                     history = repo.recent_history(session, conv.id)
-            return memories, history
+            return memories, history, records
     except Exception:  # noqa: BLE001 - 库没建好/表缺失都按无记忆继续
         logger.warning("fortune read 读取记忆失败，按无记忆解读", exc_info=True)
-        return [], []
+        return [], [], []
+
+
+def _remember_chart(anonymous_id: str | None, chart: dict, digest: str) -> None:
+    """把「用户看过这张盘」记下来：只存重算参数与摘要，失败不影响解读。"""
+    anonymous_id = (anonymous_id or "").strip()[:64]
+    if not anonymous_id or not digest:
+        return
+    try:
+        from db import repo
+        from db.base import SessionLocal
+
+        with SessionLocal() as session:
+            user = repo.get_or_create_user(session, anonymous_id)
+            repo.save_chart_record(
+                session, user, None, chart.get("kind", ""),
+                chart_memory.params(chart), digest,
+            )
+    except Exception:  # noqa: BLE001 - 落库失败不影响本次解读
+        logger.warning("fortune read 记录看盘失败", exc_info=True)
 
 
 @router.post("/read")
@@ -273,12 +293,12 @@ def read_fortune(
     沿用那条会话的最近几轮——两者都只影响个性化，引用仍只来自古籍片段。
     """
     chart = _chart_from_params(req.kind, req.params)
-    memories, history = _read_context(x_anonymous_id, req.conversation_id)
+    memories, history, records = _read_context(x_anonymous_id, req.conversation_id)
     key = (x_deepseek_key or "").strip() or None
     try:
         result = interpret.read(
             chart, question=req.question, user_note=req.note, api_key=key,
-            memories=memories, history=history,
+            memories=memories, history=history, chart_records=records,
         )
     except requests.HTTPError as exc:
         status = exc.response.status_code if exc.response is not None else 502
@@ -300,4 +320,5 @@ def read_fortune(
     # 追问与摘要都是纯模板：零额外模型调用，秒回。
     result["followups"] = followups.suggest(chart, memories, req.question)
     result["chart_digest"] = chart_memory.summarize(chart)
+    _remember_chart(x_anonymous_id, chart, result["chart_digest"])
     return result

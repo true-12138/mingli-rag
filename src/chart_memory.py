@@ -95,6 +95,47 @@ def summarize(chart, limit=MAX_CHARS):
 # 进 prompt 的「此前看过的盘」最多带几条：再多也不是记忆，而是一份清单。
 MAX_RECORDS = 5
 
+# 每种盘重算所需的参数白名单。只收这几项，别的一律不落库。
+PARAM_KEYS = {
+    "bazi": ("year", "month", "day", "hour", "minute", "gender"),
+    "astro": ("solar", "tz", "lat", "lon", "city"),
+    "tarot": ("spread", "seed"),
+    "name": ("surname", "given"),
+}
+
+
+def params(chart):
+    """从盘面里挑出能重算这张盘的参数；相术与非法盘返回 None。
+
+    相术没有可重算的参数，特征卡是用户自述的原文，不属于「参数」，
+    所以一条都不存——摘要里只留「N 项自述特征」。
+    """
+    if not isinstance(chart, dict):
+        return None
+    kind = chart.get("kind")
+    keys = PARAM_KEYS.get(kind)
+    if not keys:
+        return None
+    source = chart.get("input")
+    if not isinstance(source, dict):
+        source = chart
+    picked = {}
+    for key in keys:
+        value = source.get(key)
+        if isinstance(value, (str, int, float)) and not isinstance(value, bool):
+            value = value.strip() if isinstance(value, str) else value
+            if value != "":
+                picked[key] = value
+    if kind == "tarot":
+        # seed/spread 在盘面根上，不在 input 里
+        for key in keys:
+            value = chart.get(key)
+            if isinstance(value, (str, int)) and not isinstance(value, bool):
+                if value != "":
+                    picked[key] = value
+    return picked or None
+
+
 
 def history_block(records):
     """把落库的盘面记录拼成 prompt 里的一段。

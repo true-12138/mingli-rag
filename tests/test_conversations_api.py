@@ -618,3 +618,56 @@ def test_chat_read_stream_returns_single_delta_and_read_turn(client, monkeypatch
 
     detail = client.get(f"/v1/conversations/{conv['id']}", headers=headers).json()
     assert detail["message_count"] == 2
+
+
+# ---------- 看盘记录喂回上下文：第二次解读认得「上次那张盘」 ----------
+
+def test_read_reuses_previously_saved_chart_records(client, monkeypatch):
+    seen = []
+
+    def fake_read(ctx, api_key=None, top_k=5):
+        seen.append(ctx)
+        return _read_result()
+
+    monkeypatch.setattr(api_conversations.orchestrator, "read", fake_read)
+    headers = {"X-Anonymous-Id": "anon-rec"}
+    conv = _create(client, anon="anon-rec")
+    payload = {"question": "整体解读", "task": "read", "chart": CHART}
+
+    first = client.post(
+        f"/v1/conversations/{conv['id']}/chat", json=payload, headers=headers,
+    )
+    assert first.status_code == 200, first.text
+    assert seen[0].chart_records == []          # 第一轮之前什么都没看过
+
+    second = client.post(
+        f"/v1/conversations/{conv['id']}/chat", json=payload, headers=headers,
+    )
+    assert second.status_code == 200, second.text
+    assert [r.chart_digest for r in seen[1].chart_records] == [
+        _read_result()["chart_digest"]
+    ]
+
+    # 同一会话同一张盘只落一条
+    records = client.get("/v1/chart-records", headers=headers).json()
+    assert len(records) == 1
+    assert records[0]["conversation_id"] == conv["id"]
+
+
+def test_ask_with_chart_also_remembers_the_chart(client, monkeypatch):
+    """追问带着盘（task=ask）也要认这张盘：记忆是全局的，不只解读时生效。"""
+    monkeypatch.setattr(api_conversations.rag, "answer",
+                        lambda *a, **kw: _rag_result())
+    headers = {"X-Anonymous-Id": "anon-ask"}
+    conv = _create(client, anon="anon-ask")
+
+    r = client.post(
+        f"/v1/conversations/{conv['id']}/chat",
+        json={"question": "日主甲木适合什么方向？", "chart": CHART},
+        headers=headers,
+    )
+    assert r.status_code == 200, r.text
+
+    records = client.get("/v1/chart-records", headers=headers).json()
+    assert len(records) == 1
+    assert records[0]["chart_digest"].startswith("八字")

@@ -51,7 +51,7 @@ def _conversation(session: Session, user: User) -> Conversation:
     return conv
 
 
-def test_creates_ten_business_tables(session):
+def test_creates_business_tables(session):
     assert set(Base.metadata.tables) == {
         "users",
         "conversations",
@@ -63,6 +63,7 @@ def test_creates_ten_business_tables(session):
         "user_memories",
         "pending_actions",
         "favorites",
+        "chart_records",
     }
 
 

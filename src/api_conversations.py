@@ -30,6 +30,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import agent
 import agent_multi
+import chart_memory
 import materials
 import memory
 import orchestrator
@@ -98,6 +99,20 @@ class MemoryAction(BaseModel):
     """确认/忽略时带上页面读到的版本；不一致就返回 409，不硬写。"""
 
     version: int | None = Field(default=None, ge=1)
+
+
+class ChartRecordOut(BaseModel):
+    """一张看过的盘：只有摘要和元信息。
+
+    重算参数（出生时刻等）**不返回**——回忆列表只需要认出是哪张盘，
+    要看原盘就重新排一次，不必让这些数据在页面上多留一份。
+    """
+
+    id: int
+    kind: str
+    chart_digest: str
+    conversation_id: str | None = None
+    created_at: datetime
 
 
 class PendingActionOut(BaseModel):
@@ -610,6 +625,41 @@ def delete_memory(
     return Response(status_code=204)
 
 
+# ---------- 看盘记录 ----------
+
+@router.get("/chart-records", response_model=list[ChartRecordOut])
+def list_chart_records(
+    limit: int = Query(default=20, ge=1, le=100),
+    anonymous_id: str = Depends(current_anonymous_id),
+    session: Session = Depends(get_session),
+) -> list[dict[str, Any]]:
+    """列出当前匿名用户看过的盘，最近的在前。只回摘要，不回参数。"""
+    user = repo.get_or_create_user(session, anonymous_id)
+    return [
+        {
+            "id": r.id,
+            "kind": r.kind,
+            "chart_digest": r.chart_digest,
+            "conversation_id": r.conversation_id,
+            "created_at": r.created_at,
+        }
+        for r in repo.list_chart_records(session, user.id, limit=limit)
+    ]
+
+
+@router.delete("/chart-records/{record_id}", status_code=204)
+def delete_chart_record(
+    record_id: int,
+    anonymous_id: str = Depends(current_anonymous_id),
+    session: Session = Depends(get_session),
+) -> Response:
+    """删一条看盘记录；只能删自己的。删除会话时这些记录随会话一起删。"""
+    user = repo.get_or_create_user(session, anonymous_id)
+    if not repo.delete_chart_record(session, user.id, record_id):
+        raise HTTPException(status_code=404, detail="没有这条看盘记录")
+    return Response(status_code=204)
+
+
 # ---------- 素材收藏 ----------
 
 def _favorite_out(favorite: Any) -> dict[str, Any]:
@@ -862,6 +912,8 @@ def chat_in_conversation(
         ] + history
     # 长期记忆跨会话；只用于个性化，不作为回答证据。
     memories = repo.list_memories(session, user.id)
+    # 此前看过的盘：让「上次那张盘」能被认出来，同样不是证据。
+    chart_records = repo.list_chart_records(session, user.id)
     key = (x_deepseek_key or "").strip() or None
     # 整体解读在开跑之前就校验盘面：缺盘返回 400，不落一条注定失败的 run。
     try:
@@ -885,7 +937,7 @@ def chat_in_conversation(
             # 整体解读不看具体问题：盘面才是主题，问题另走 task=ask。
             ctx = orchestrator.prepare(
                 req.chart, question=None, history=history, memories=memories,
-                task="read",
+                chart_records=chart_records, task="read",
             )
             result = orchestrator.read(ctx, api_key=key, top_k=req.top_k)
         elif req.mode == "rag":
@@ -959,6 +1011,19 @@ def _persist_turn(session: Session, conv: Conversation, user, req, result: dict,
     repo.finish_run(session, run, result, elapsed_ms, tokens, commit=False)
     repo.add_tool_calls(session, run, result.get("trace"), commit=False)
     session.commit()
+
+    # 看过的盘只记「参数 + 摘要」：整盘和原始隐私数据不落库。
+    # 失败不影响这一轮回答，用户也不需要知道。
+    if isinstance(req.chart, dict):
+        try:
+            repo.save_chart_record(
+                session, user, conv, req.chart.get("kind", ""),
+                chart_memory.params(req.chart),
+                result.get("chart_digest") or chart_memory.summarize(req.chart),
+            )
+        except Exception:
+            logger.warning("chart record save failed conv=%s", conv.id, exc_info=True)
+            session.rollback()
 
     # 待确认动作单独落库：它有自己的生命周期，确认/拒绝可能在后续请求里发生。
     persisted_actions = _persist_pending_actions(
@@ -1037,6 +1102,7 @@ async def chat_in_conversation_stream(
              "content": "【早期会话摘要（只用于理解上下文，不作为回答证据）】\n" + conv.summary}
         ] + history
     memories = await asyncio.to_thread(repo.list_memories, session, user.id)
+    chart_records = await asyncio.to_thread(repo.list_chart_records, session, user.id)
 
     key = (x_deepseek_key or "").strip() or None
     # 盘面在 SSE 开出去之前校验：缺盘直接 400，用户不会收到一条 200 的空流。
@@ -1075,7 +1141,7 @@ async def chat_in_conversation_stream(
                 # interpret.read 是同步阻塞调用：丢线程池，别占住事件循环。
                 ctx = orchestrator.prepare(
                     req.chart, question=None, history=history, memories=memories,
-                    task="read",
+                    chart_records=chart_records, task="read",
                 )
                 result = await asyncio.to_thread(
                     orchestrator.read, ctx, api_key=key, top_k=req.top_k,

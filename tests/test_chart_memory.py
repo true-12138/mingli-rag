@@ -115,3 +115,57 @@ def test_history_block_empty_when_nothing_usable():
     assert chart_memory.history_block([]) == ""
     assert chart_memory.history_block([{"chart_digest": ""}]) == ""
     assert chart_memory.history_block(None) == ""
+
+
+# ---------- 落库参数：只留重算所需字段 ----------
+
+BAZI_INPUT = {
+    "year": 1995, "month": 8, "day": 20, "hour": 14, "minute": 30,
+    "gender": "male", "solar": "1995-08-20 14:30", "lunar": "七月廿五",
+}
+
+
+def test_params_bazi_drop_display_fields():
+    chart = {**BAZI, "input": dict(BAZI_INPUT)}
+    assert chart_memory.params(chart) == {
+        "year": 1995, "month": 8, "day": 20, "hour": 14, "minute": 30,
+        "gender": "male",
+    }
+
+
+def test_params_astro_tarot_name():
+    astro = {"kind": "astro", "input": {
+        "solar": "1995-08-20 14:30", "tz": 8.0, "lat": 39.9, "lon": 116.4,
+        "city": "北京", "utc": "1995-08-20 06:30",
+    }}
+    assert chart_memory.params(astro) == {
+        "solar": "1995-08-20 14:30", "tz": 8.0, "lat": 39.9, "lon": 116.4,
+        "city": "北京",
+    }
+
+    tarot = {"kind": "tarot", "spread": "three", "seed": 42,
+             "cards": [{"name": "愚者", "orientation": "正位"}]}
+    assert chart_memory.params(tarot) == {"spread": "three", "seed": 42}
+
+    name = {"kind": "name", "surname": "李", "given": "明", "full": "李明"}
+    assert chart_memory.params(name) == {"surname": "李", "given": "明"}
+
+
+def test_params_never_store_physiognomy_features_or_whole_chart():
+    face = {"kind": "physiognomy", "subject": "面相",
+            "features": {"脸型": "方脸", "眉形": "剑眉"}}
+    # 相术没有可重算的参数，自述特征原文一个字都不落库
+    assert chart_memory.params(face) is None
+    assert chart_memory.params({"kind": "bazi"}) is None
+    assert chart_memory.params(None) is None
+    assert chart_memory.params("八字") is None
+
+
+def test_params_from_real_chart_recompute_the_same_pan():
+    chart = paipan(1995, 8, 20, 14, 30, "male")
+    params = chart_memory.params(chart)
+    assert params == {
+        "year": 1995, "month": 8, "day": 20, "hour": 14, "minute": 30,
+        "gender": "male",
+    }
+    assert paipan(**params)["sizhu"] == chart["sizhu"]

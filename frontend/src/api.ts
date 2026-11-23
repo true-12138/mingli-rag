@@ -150,6 +150,16 @@ export interface Memory {
   updated_at: string;
 }
 
+// 看过的盘：后端只存「重算参数 + 一行摘要」，接口也只回摘要与归属会话。
+// 页面上不展示出生信息——参数留在库里供重算，不回头再陈列一遍。
+export interface ChartRecord {
+  id: number;
+  kind: "bazi" | "astro" | "tarot" | "name" | "physiognomy";
+  chart_digest: string;
+  conversation_id: string | null;
+  created_at: string;
+}
+
 // 模型提议、但被权限层拦下的有副作用工具调用。args 已是对象，不用再解析字符串。
 export interface PendingAction {
   id: number;
@@ -389,6 +399,14 @@ export function listMemories(): Promise<Memory[]> {
 
 export function deleteMemory(id: number): Promise<void> {
   return request<void>(`/v1/memories/${id}`, { method: "DELETE" });
+}
+
+export function listChartRecords(limit = 20): Promise<ChartRecord[]> {
+  return request<ChartRecord[]>(`/v1/chart-records?limit=${limit}`);
+}
+
+export function deleteChartRecord(id: number): Promise<void> {
+  return request<void>(`/v1/chart-records/${id}`, { method: "DELETE" });
 }
 
 // 带上页面读到的 version：记忆已经在别的标签页被改过时后端返回 409，

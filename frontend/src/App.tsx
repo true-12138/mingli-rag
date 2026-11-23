@@ -93,7 +93,15 @@ export default function App() {
             onOpenDrawer={openDrawer}
           />
         )}
-        {view === "memory" && <MemoryPage onOpenDrawer={openDrawer} />}
+        {view === "memory" && (
+          <MemoryPage
+            onOpenDrawer={openDrawer}
+            onOpenConversation={(id) => {
+              chat.select(id);
+              go("chart");
+            }}
+          />
+        )}
         {view === "materials" && <MaterialsPage onOpenDrawer={openDrawer} />}
         {view === "about" && <AboutPage onOpenDrawer={openDrawer} />}
       </main>
