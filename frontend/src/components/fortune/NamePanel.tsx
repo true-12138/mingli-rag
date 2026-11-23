@@ -2,7 +2,7 @@
 // 全部是查表计算，点「测算」立刻出结果；解读才调模型。
 import { useState } from "react";
 
-import { ApiError, drawName, type NameChart, type NameGrid } from "../../api";
+import { ApiError, drawName, type AskFn, type NameChart, type NameGrid } from "../../api";
 import { ReadingBox } from "./ReadingBox";
 
 const GRIDS: { key: keyof NameChart["wuge"]; label: string }[] = [
@@ -23,7 +23,7 @@ function levelClass(level: string): string {
   return "mid";
 }
 
-export function NamePanel({ onChart, onAsk }: { onChart: (chart: NameChart) => void; onAsk?: (question: string) => void }) {
+export function NamePanel({ onChart, onAsk }: { onChart: (chart: NameChart) => void; onAsk?: AskFn }) {
   const [surname, setSurname] = useState("");
   const [given, setGiven] = useState("");
   const [chart, setChart] = useState<NameChart | null>(null);
@@ -201,12 +201,7 @@ export function NamePanel({ onChart, onAsk }: { onChart: (chart: NameChart) => v
             </details>
           </div>
 
-          <ReadingBox
-            kind="name"
-            params={{ surname: chart.surname, given: chart.given }}
-            resetKey={chart.full}
-            onAsk={onAsk}
-          />
+          <ReadingBox kind="name" resetKey={chart.full} onAsk={onAsk} />
         </>
       )}
     </>

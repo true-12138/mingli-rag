@@ -35,6 +35,9 @@ from fortune import intake, interpret, name as name_fortune
 from fortune.intake import AstroRequest, BaziRequest, MODELS, NameRequest, TarotRequest
 from guards import _quota, _require_token, _slot
 
+import chart_memory
+import followups
+
 logger = logging.getLogger("mingli.api.fortune")
 
 router = APIRouter(
@@ -60,6 +63,8 @@ class ReadRequest(BaseModel):
     params: dict[str, Any]
     question: str | None = Field(default=None, max_length=500)
     note: str | None = Field(default=None, max_length=1000)
+    # 带会话时沿用那条会话的最近几轮，整体解读的语气和称呼才接得上。
+    conversation_id: str | None = Field(default=None, max_length=64)
 
 
 # ---------- 盘面计算 ----------
@@ -225,22 +230,55 @@ def post_name(req: NameRequest) -> dict[str, Any]:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
+def _read_context(anonymous_id: str | None, conversation_id: str | None):
+    """读主题的长期记忆与本会话历史；任何一步失败都退化成「没有记忆」。
+
+    `/read` 是公开接口，测试里也是单独挂载路由、不一定初始化数据库：
+    只有显式带了 `X-Anonymous-Id` 才碰库，且失败绝不拖垮解读本身——
+    解读的价值在盘面，记忆只是个性化。
+    """
+    anonymous_id = (anonymous_id or "").strip()[:64]
+    if not anonymous_id:
+        return [], []
+    try:
+        from db import repo
+        from db.base import SessionLocal
+
+        with SessionLocal() as session:
+            user = repo.get_or_create_user(session, anonymous_id)
+            memories = repo.list_memories(session, user.id)
+            history = []
+            if conversation_id:
+                conv = repo.get_conversation(session, conversation_id, user.id)
+                if conv is not None:
+                    history = repo.recent_history(session, conv.id)
+            return memories, history
+    except Exception:  # noqa: BLE001 - 库没建好/表缺失都按无记忆继续
+        logger.warning("fortune read 读取记忆失败，按无记忆解读", exc_info=True)
+        return [], []
+
+
 @router.post("/read")
 def read_fortune(
     req: ReadRequest,
     x_deepseek_key: str | None = Header(default=None),
+    x_anonymous_id: str | None = Header(default=None, alias="X-Anonymous-Id"),
     _: None = Depends(_quota),
     __: None = Depends(_slot),
 ) -> dict[str, Any]:
     """解读一张已经算好的盘。
 
     盘面由服务端按 `params` 重新计算，保证模型看到的和用户看到的是同一个。
+    带 `X-Anonymous-Id` 时读取该用户的长期记忆；带 `conversation_id` 时
+    沿用那条会话的最近几轮——两者都只影响个性化，引用仍只来自古籍片段。
     """
     chart = _chart_from_params(req.kind, req.params)
+    memories, history = _read_context(x_anonymous_id, req.conversation_id)
     key = (x_deepseek_key or "").strip() or None
     try:
         result = interpret.read(
-            chart, question=req.question, user_note=req.note, api_key=key
+            chart, question=req.question, user_note=req.note, api_key=key,
+            memories=memories, history=history,
         )
     except requests.HTTPError as exc:
         status = exc.response.status_code if exc.response is not None else 502
@@ -259,4 +297,7 @@ def read_fortune(
         len(result.get("citations_chunk_ids") or []),
         len(result.get("retrieved_chunk_ids") or []),
     )
+    # 追问与摘要都是纯模板：零额外模型调用，秒回。
+    result["followups"] = followups.suggest(chart, memories, req.question)
+    result["chart_digest"] = chart_memory.summarize(chart)
     return result

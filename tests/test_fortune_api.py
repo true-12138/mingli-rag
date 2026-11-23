@@ -91,10 +91,13 @@ def test_tarot_invalid_spread_is_rejected(client):
 def test_read_recomputes_chart_from_params(client, monkeypatch):
     captured = {}
 
-    def fake_read(chart, question=None, user_note=None, temperature=0.7, api_key=None):
+    def fake_read(chart, question=None, user_note=None, temperature=0.7, api_key=None,
+                  top_k=5, memories=None, history=None):
         captured["chart"] = chart
         captured["question"] = question
         captured["key"] = api_key
+        captured["memories"] = memories
+        captured["history"] = history
         return {
             "kind": chart["kind"],
             "summary": "测试解读",
@@ -114,7 +117,14 @@ def test_read_recomputes_chart_from_params(client, monkeypatch):
         "/v1/fortune/read", json=payload, headers={"X-DeepSeek-Key": "sk-test"}
     )
     assert r.status_code == 200, r.text
-    assert r.json()["summary"] == "测试解读"
+    body = r.json()
+    assert body["summary"] == "测试解读"
+    # 追问与摘要随解读一起返回：追问零模型调用，摘要是落库用的认盘字段
+    assert body["followups"]
+    assert body["chart_digest"].startswith("塔罗")
+    # 没带 X-Anonymous-Id 就不碰库，按无记忆解读
+    assert captured["memories"] == []
+    assert captured["history"] == []
     chart = captured["chart"]
     assert chart["kind"] == "tarot"
     assert [c["position"] for c in chart["cards"]] == ["整体提示"]

@@ -32,6 +32,7 @@ import agent
 import agent_multi
 import materials
 import memory
+import orchestrator
 import rag
 import usage
 from db import repo
@@ -142,6 +143,9 @@ class FeedbackOut(BaseModel):
 class ConversationChatRequest(BaseModel):
     question: str = Field(min_length=1, max_length=2000)
     mode: Literal["rag", "agent", "multi"] = "rag"
+    # ask=按问题检索作答；read=整体解读随附盘面（盘面是主证据，引用可选）。
+    # 整体解读也走会话：同一套渲染、落库和追问，回答不会说完就消失。
+    task: Literal["ask", "read"] = "ask"
     top_k: int = Field(5, ge=1, le=10)
     max_steps: int = Field(6, ge=1, le=10)
     # 用户确认动作后拿到的一次性令牌；本次运行只放行与令牌绑定的那一个工具调用。
@@ -170,6 +174,8 @@ class ConversationChatResponse(BaseModel):
     run_id: str
     trace_id: str
     mode: Literal["rag", "agent", "multi"]
+    # 请求的回显：read 时 mode 仍是 rag，调用方据此知道这一轮是整体解读。
+    task: Literal["ask", "read"] = "ask"
     question: str
     answer: str = ""
     elapsed_ms: float
@@ -193,6 +199,10 @@ class ConversationChatResponse(BaseModel):
     memories_pending: int = 0
     # 模型提议但被权限层拦下的工具调用，已落库并带 id；确认接口按 id 操作
     pending_actions: list[PendingActionOut] = Field(default_factory=list)
+    # 整体解读时的一行盘面摘要（不含出生时刻）；只用来认出是哪张盘。
+    chart_digest: str | None = None
+    # 回答后的追问建议：模板生成，零模型调用；click 即发送，不自动发。
+    followups: list[dict[str, Any]] = Field(default_factory=list)
     user_message_id: int
     assistant_message_id: int
 
@@ -853,10 +863,17 @@ def chat_in_conversation(
     # 长期记忆跨会话；只用于个性化，不作为回答证据。
     memories = repo.list_memories(session, user.id)
     key = (x_deepseek_key or "").strip() or None
+    # 整体解读在开跑之前就校验盘面：缺盘返回 400，不落一条注定失败的 run。
+    try:
+        path = orchestrator.route(req.task, req.chart)
+    except orchestrator.ChartMissing as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    # Run.mode 只认 rag/agent/multi；「整体解读」由 task 表达，底层仍是检索作答。
+    run_mode = "rag" if path == "read" else req.mode
     started = time.perf_counter()
     trace_id = uuid.uuid4().hex
     # 先落一条 running 记录：即使模型调用中途失败，数据库里也能看到这次运行。
-    run = repo.create_run(session, conv, trace_id, req.mode, req.question)
+    run = repo.create_run(session, conv, trace_id, run_mode, req.question)
     usage.reset()
     # 令牌只在模型真的调用被拦工具时消费；没提议就留到下一次运行。
     approval = (
@@ -864,7 +881,14 @@ def chat_in_conversation(
     )
 
     try:
-        if req.mode == "rag":
+        if path == "read":
+            # 整体解读不看具体问题：盘面才是主题，问题另走 task=ask。
+            ctx = orchestrator.prepare(
+                req.chart, question=None, history=history, memories=memories,
+                task="read",
+            )
+            result = orchestrator.read(ctx, api_key=key, top_k=req.top_k)
+        elif req.mode == "rag":
             result = rag.answer(
                 req.question, top_k=req.top_k, api_key=key, history=history,
                 memories=memories, chart=req.chart, tier=req.tier,
@@ -911,13 +935,17 @@ def chat_in_conversation(
     elapsed_ms = (time.perf_counter() - started) * 1000
     tokens = usage.snapshot()
     METRICS.observe_llm(tokens)
+    if path != "read":
+        # 整体解读在 orchestrator.read 里已经带好追问；问答链路在这里补。
+        orchestrator.attach_followups(result, req.chart, memories, req.question)
+    result["task"] = req.task
     return _persist_turn(session, conv, user, req, result, tokens, elapsed_ms,
-                         run, trace_id, key, memories)
+                         run, trace_id, key, memories, mode=run_mode)
 
 
 def _persist_turn(session: Session, conv: Conversation, user, req, result: dict,
                   tokens: dict[str, Any] | None, elapsed_ms: float, run, trace_id: str,
-                  key: str | None, memories: list) -> dict[str, Any]:
+                  key: str | None, memories: list, mode: str | None = None) -> dict[str, Any]:
     """把一轮问答落库并组装响应。同步 / 流式两个入口共用，字段不会漂移。
 
     消息、运行结果、工具调用在同一个事务里提交；记忆与摘要是增强，
@@ -957,7 +985,9 @@ def _persist_turn(session: Session, conv: Conversation, user, req, result: dict,
         "conversation_id": conv.id,
         "run_id": run.id,
         "trace_id": trace_id,
-        "mode": req.mode,
+        # 整体解读的 run 记为 rag，响应也照实回显，前端不会凭空多一个 Mode。
+        "mode": mode or req.mode,
+        "task": req.task,
         "question": req.question,
         "elapsed_ms": round(elapsed_ms, 1),
         "usage": tokens,
@@ -1009,10 +1039,16 @@ async def chat_in_conversation_stream(
     memories = await asyncio.to_thread(repo.list_memories, session, user.id)
 
     key = (x_deepseek_key or "").strip() or None
+    # 盘面在 SSE 开出去之前校验：缺盘直接 400，用户不会收到一条 200 的空流。
+    try:
+        path = orchestrator.route(req.task, req.chart)
+    except orchestrator.ChartMissing as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    run_mode = "rag" if path == "read" else req.mode
     started = time.perf_counter()
     trace_id = uuid.uuid4().hex
     run = await asyncio.to_thread(
-        repo.create_run, session, conv, trace_id, req.mode, req.question
+        repo.create_run, session, conv, trace_id, run_mode, req.question
     )
     client = llm.default_client()
     queue: "asyncio.Queue[str | None]" = asyncio.Queue()
@@ -1035,7 +1071,19 @@ async def chat_in_conversation_stream(
 
     async def produce() -> None:
         try:
-            if req.mode == "rag":
+            if path == "read":
+                # interpret.read 是同步阻塞调用：丢线程池，别占住事件循环。
+                ctx = orchestrator.prepare(
+                    req.chart, question=None, history=history, memories=memories,
+                    task="read",
+                )
+                result = await asyncio.to_thread(
+                    orchestrator.read, ctx, api_key=key, top_k=req.top_k,
+                )
+                # 整体解读一次成文：用一段 delta 让前端按同一套渲染路径显示。
+                if result.get("answer"):
+                    on_delta(result["answer"])
+            elif req.mode == "rag":
                 result = await rag.answer_stream(
                     req.question, top_k=req.top_k, api_key=key, history=history,
                     memories=memories, on_delta=on_delta, on_step=on_step, client=client,
@@ -1066,9 +1114,12 @@ async def chat_in_conversation_stream(
             tokens = result.get("usage")
             if tokens:
                 METRICS.observe_llm(tokens)
+            if path != "read":
+                orchestrator.attach_followups(result, req.chart, memories, req.question)
+            result["task"] = req.task
             out = await asyncio.to_thread(
                 _persist_turn, session, conv, user, req, result, tokens, elapsed_ms,
-                run, trace_id, key, memories,
+                run, trace_id, key, memories, run_mode,
             )
             push("done", out)
         except Exception:

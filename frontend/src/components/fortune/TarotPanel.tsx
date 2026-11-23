@@ -2,7 +2,7 @@
 // 服务端会返回具体 seed，解读时原样带回，保证「看到的牌」和「解读的牌」是同一组。
 import { useState } from "react";
 
-import { ApiError, drawTarot, type TarotChart, type TarotInput } from "../../api";
+import { ApiError, drawTarot, type AskFn, type TarotChart, type TarotInput } from "../../api";
 import { ReadingBox } from "./ReadingBox";
 
 const SPREADS: { key: TarotInput["spread"]; label: string; count: number }[] = [
@@ -11,7 +11,7 @@ const SPREADS: { key: TarotInput["spread"]; label: string; count: number }[] = [
   { key: "cross", label: "五张", count: 5 },
 ];
 
-export function TarotPanel({ onChart, onAsk }: { onChart: (chart: TarotChart) => void; onAsk?: (question: string) => void }) {
+export function TarotPanel({ onChart, onAsk }: { onChart: (chart: TarotChart) => void; onAsk?: AskFn }) {
   const [spread, setSpread] = useState<TarotInput["spread"]>("three");
   const [chart, setChart] = useState<TarotChart | null>(null);
   const [lastInput, setLastInput] = useState<TarotInput | null>(null);
@@ -108,7 +108,7 @@ export function TarotPanel({ onChart, onAsk }: { onChart: (chart: TarotChart) =>
           </div>
 
           {params && (
-            <ReadingBox kind="tarot" params={params} resetKey={String(chart.seed)} onAsk={onAsk} />
+            <ReadingBox kind="tarot" resetKey={String(chart.seed)} onAsk={onAsk} />
           )}
         </>
       )}

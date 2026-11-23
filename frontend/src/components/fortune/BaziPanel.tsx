@@ -5,6 +5,7 @@ import { useState } from "react";
 import {
   ApiError,
   intakeFortune,
+  type AskFn,
   type BaziChart,
   type IntakeNeedInput,
 } from "../../api";
@@ -21,7 +22,7 @@ const WUXING = [
   { name: "水", cls: "shui" },
 ];
 
-export function BaziPanel({ onChart, onAsk }: { onChart: (chart: BaziChart) => void; onAsk?: (question: string) => void }) {
+export function BaziPanel({ onChart, onAsk }: { onChart: (chart: BaziChart) => void; onAsk?: AskFn }) {
   const [date, setDate] = useState("");
   const [time, setTime] = useState("12:00");
   const [gender, setGender] = useState<"male" | "female">("male");
@@ -268,7 +269,6 @@ export function BaziPanel({ onChart, onAsk }: { onChart: (chart: BaziChart) => v
           {params && (
             <ReadingBox
               kind="bazi"
-              params={params}
               resetKey={chart.input.solar + chart.input.gender}
               onAsk={onAsk}
             />

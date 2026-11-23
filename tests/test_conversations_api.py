@@ -480,3 +480,141 @@ def test_conversation_detail_keeps_citations_after_reload(client, monkeypatch):
     assert run["citations_chunk_ids"] == [1]
     assert run["question"] == "什么是羊刃？"
     assert run["mode"] == "rag"
+
+
+# ---------- task=read：整体解读走会话，同一套渲染 / 落库 / 追问 ----------
+
+# normalize 认识的完整八字盘（与 test_chart_context.CHART 同源）。
+CHART = {
+    "kind": "bazi",
+    "sizhu": {"年柱": "乙亥", "月柱": "甲申", "日柱": "甲子", "时柱": "辛未"},
+    "day_master": "甲木",
+    "canggan": {"年柱": ["壬", "甲"], "月柱": ["庚", "壬", "戊"]},
+    "shishen_gan": {"年柱": "劫财", "月柱": "比肩", "日柱": "日主", "时柱": "正官"},
+    "shishen_zhi": {"年柱": ["偏印"], "月柱": ["七杀"], "日柱": ["正印"], "时柱": ["正财"]},
+    "nayin": {"年柱": "山头火", "月柱": "泉中水", "日柱": "海中金", "时柱": "路旁土"},
+    "wuxing": {"木": 3, "火": 0, "土": 2, "金": 2, "水": 1},
+    "wuxing_missing": ["火"],
+    "qiyun": {"years": 3, "months": 2, "days": 1, "forward": True},
+    "dayun": [{"start_year": 1998, "start_age": 4, "ganzhi": "乙酉"}],
+    "current_dayun": {"start_year": 2018, "start_age": 24, "ganzhi": "丁亥"},
+}
+
+
+def _read_result():
+    return {
+        "kind": "read",
+        "task": "read",
+        "mode": "rag",
+        "answer": "日主甲木，盘里缺火。\n\n## 性格\n\n甲木喜疏泄 [1]。",
+        "can_answer": True,
+        "refusal_reason": None,
+        "citations": [],
+        "citations_chunk_ids": [101],
+        "citation_map": [{"marker": 1, "chunk_id": 101}],
+        "invalid_citations": [],
+        "invalid_output": False,
+        "retrieved_chunk_ids": [101],
+        "llm_calls": 1,
+        "chart_digest": "八字 · 四柱 乙亥 甲申 甲子 辛未 · 日主甲木 · 缺火 · 当前大运丁亥",
+        "sections": [{"title": "性格", "content": "甲木喜疏泄 [1]。"}],
+        "disclaimer": "仅供文化参考。",
+        "parse_error": False,
+        "followups": [{"text": "日主甲木的性格底色怎么理解？", "why": "chart:day_master"}],
+    }
+
+
+def test_chat_read_task_goes_through_orchestrator(client, monkeypatch):
+    from types import SimpleNamespace
+
+    seen = []
+
+    def fake_read(ctx, api_key=None, top_k=5):
+        seen.append(ctx)
+        return _read_result()
+
+    def boom(*args, **kwargs):
+        raise AssertionError("task=read 不应走 rag.answer")
+
+    monkeypatch.setattr(api_conversations.orchestrator, "read", fake_read)
+    monkeypatch.setattr(api_conversations.rag, "answer", boom)
+    # 记忆要装进上下文：解读按用户身份个性化，而不是一张裸盘。
+    monkeypatch.setattr(
+        api_conversations.repo, "list_memories",
+        lambda session, user_id: [SimpleNamespace(
+            kind="fact", key="job", value="正在准备求职面试")],
+    )
+
+    headers = {"X-Anonymous-Id": "anon-read"}
+    conv = _create(client, anon="anon-read")
+    r = client.post(
+        f"/v1/conversations/{conv['id']}/chat",
+        json={"question": "整体解读", "task": "read", "chart": CHART},
+        headers=headers,
+    )
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["task"] == "read"
+    assert body["mode"] == "rag"      # Run.mode 仍是三种之一
+    assert body["answer"].startswith("日主甲木")
+    assert body["chart_digest"].startswith("八字")
+    assert body["followups"][0]["why"] == "chart:day_master"
+
+    ctx = seen[0]
+    assert ctx.task == "read"
+    assert ctx.chart["kind"] == "bazi"
+    assert ctx.question is None       # 整体解读以盘面为主题
+    assert ctx.memories[0].value == "正在准备求职面试"
+
+    # 落库的 run 仍是 rag；消息照常成对保存
+    run = client.get(f"/v1/runs/{body['run_id']}", headers=headers).json()
+    assert run["mode"] == "rag"
+    detail = client.get(f"/v1/conversations/{conv['id']}", headers=headers).json()
+    assert detail["message_count"] == 2
+    assert detail["messages"][1]["content"].startswith("日主甲木")
+
+
+def test_chat_read_without_chart_is_rejected_before_run(client):
+    headers = {"X-Anonymous-Id": "anon-read"}
+    conv = _create(client, anon="anon-read")
+    r = client.post(
+        f"/v1/conversations/{conv['id']}/chat",
+        json={"question": "整体解读", "task": "read"},
+        headers=headers,
+    )
+    assert r.status_code == 400
+    # 缺盘在开跑前就拒：不落一条注定失败的 run
+    assert client.get(
+        f"/v1/conversations/{conv['id']}/runs", headers=headers
+    ).json() == []
+    # 也不产生空回答消息
+    assert client.get(
+        f"/v1/conversations/{conv['id']}", headers=headers
+    ).json()["messages"] == []
+
+
+def test_chat_read_stream_returns_single_delta_and_read_turn(client, monkeypatch):
+    def fake_read(ctx, api_key=None, top_k=5):
+        return _read_result()
+
+    monkeypatch.setattr(api_conversations.orchestrator, "read", fake_read)
+    headers = {"X-Anonymous-Id": "anon-read"}
+    conv = _create(client, anon="anon-read")
+
+    with client.stream(
+        "POST", f"/v1/conversations/{conv['id']}/chat/stream",
+        json={"question": "整体解读", "task": "read", "chart": CHART},
+        headers=headers,
+    ) as r:
+        assert r.status_code == 200
+        frames = _parse_sse("".join(r.iter_text()))
+
+    assert [f[0] for f in frames] == ["delta", "done"]
+    assert frames[0][1]["text"].startswith("日主甲木")
+    done = frames[-1][1]
+    assert done["task"] == "read"
+    assert done["mode"] == "rag"
+    assert done["followups"][0]["why"] == "chart:day_master"
+
+    detail = client.get(f"/v1/conversations/{conv['id']}", headers=headers).json()
+    assert detail["message_count"] == 2

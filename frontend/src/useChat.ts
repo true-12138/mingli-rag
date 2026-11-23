@@ -16,6 +16,7 @@ import {
   type CitationRef,
   type Conversation,
   type DonePayload,
+  type Followup,
   type FortuneChart,
   type Mode,
   type PendingAction,
@@ -46,9 +47,13 @@ export interface Turn {
   llmCalls: number | null;
   // 这一轮走的小/大模型。老对话没有记录，保持 null，不显示徽标。
   route: RouteInfo | null;
+  // 这一轮是普通问答还是整盘解读；老对话没有记录，按问答渲染。
+  task: "ask" | "read";
+  // 回答后的模板追问。只在服务端当场返回；从历史重建的对话没有（不重算）。
+  followups: Followup[];
 }
 
-function emptyTurn(key: string, question: string, mode: Mode): Turn {
+function emptyTurn(key: string, question: string, mode: Mode, task: "ask" | "read" = "ask"): Turn {
   return {
     key,
     question,
@@ -67,6 +72,8 @@ function emptyTurn(key: string, question: string, mode: Mode): Turn {
     elapsedMs: null,
     llmCalls: null,
     route: null,
+    task,
+    followups: [],
   };
 }
 
@@ -97,6 +104,8 @@ function turnFromRun(run: RunSummary): Turn {
           escalated: Boolean(run.escalated),
         }
       : null,
+    task: "ask",
+    followups: [],
   };
 }
 
@@ -196,7 +205,12 @@ export function useChat() {
   }, [activeId, hydrate]);
 
   const send = useCallback(
-    async (rawQuestion: string, mode: Mode, approvals: string[] = []) => {
+    async (
+      rawQuestion: string,
+      mode: Mode,
+      approvals: string[] = [],
+      task: "ask" | "read" = "ask",
+    ) => {
       const question = rawQuestion.trim();
       if (!question || streaming) return;
 
@@ -215,7 +229,7 @@ export function useChat() {
       }
 
       const key = newKey();
-      setTurns((prev) => [...prev, emptyTurn(key, question, mode)]);
+      setTurns((prev) => [...prev, emptyTurn(key, question, mode, task)]);
       const controller = new AbortController();
       abortRef.current = controller;
       setStreaming(true);
@@ -231,6 +245,8 @@ export function useChat() {
             ...(approvals.length > 0 ? { approvals } : {}),
             // 有盘面就每一问都带：同一句「我这盘」在不同盘下答案不同。
             ...(chart ? { chart } : {}),
+            // 整盘解读只在明确要求时走 read；普通提问仍然走检索问答。
+            ...(task === "read" ? { task: "read" as const } : {}),
           },
           {
             onDelta: (text) =>
@@ -254,6 +270,8 @@ export function useChat() {
                 elapsedMs: result.elapsed_ms ?? null,
                 llmCalls: result.llm_calls ?? null,
                 route: result.route ?? turn.route,
+                task: result.task ?? task,
+                followups: result.followups ?? [],
               }));
               void hydrate(result.citations_chunk_ids ?? []);
             },

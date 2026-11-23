@@ -59,11 +59,11 @@ export function ChartPage({ chat, mode, onModeChange, onOpenDrawer }: Props) {
   const suggestions =
     tab === "astro" ? SUGGESTIONS.astro : tab === "bazi" ? SUGGESTIONS.bazi : undefined;
 
-  // 盘面下的「解读」格子里写了具体问题时，交给右侧对话：
-  // 那条链路才带检索原文、多轮上下文和长期记忆。
+  // 盘面下的「解读」格子：留空走整体解读（task=read），写了具体问题走普通问答。
+  // 两条都进右侧对话——那边才带检索原文、多轮上下文和长期记忆。
   const ask = useCallback(
-    (question: string) => {
-      void chat.send(question, mode);
+    (question: string, task: "ask" | "read" = "ask") => {
+      void chat.send(question, mode, [], task);
     },
     [chat, mode],
   );

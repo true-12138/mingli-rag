@@ -56,6 +56,10 @@ export function TurnView({ turn, chunks, streaming, busy, onAsk, onContinue }: P
   const finished = turn.status !== "streaming";
   const refusal = turn.canAnswer === false;
 
+  // 追问最多 4 条：服务端的模板追问（盘面字段 / 已确认记忆）在前，
+  // 引用书目追加在后。拒答和空回答都不出追问。
+  const chips = finished && turn.answer && !refusal ? buildChips(turn, citedBooks) : [];
+
   // 路由徽标：只说明这一轮用了哪一档，不抢正文注意力。
   const route = turn.route;
   const routeLabel = !route
@@ -180,16 +184,17 @@ export function TurnView({ turn, chunks, streaming, busy, onAsk, onContinue }: P
             <Trace steps={turn.steps} live={streaming} rag={turn.mode === "rag"} />
           )}
 
-          {finished && turn.answer && !refusal && citedBooks.length > 0 && (
+          {chips.length > 0 && (
             <div className="followups">
-              {citedBooks.slice(0, 2).map((book) => (
+              {chips.map((chip) => (
                 <button
-                  key={book}
+                  key={chip.key}
                   type="button"
                   className="followup"
-                  onClick={() => onAsk(`《${book}》里对这个问题还有别的论述吗？`)}
+                  title={chip.title}
+                  onClick={() => onAsk(chip.text)}
                 >
-                  《{book}》里还有别的说法吗？
+                  {chip.label}
                 </button>
               ))}
             </div>
@@ -227,6 +232,46 @@ function uniqueBooks(ids: number[], chunks: Record<number, Chunk>): string[] {
     if (book && !seen.includes(book)) seen.push(book);
   }
   return seen;
+}
+
+interface Chip {
+  key: string;
+  /** 按钮上显示的字。 */
+  label: string;
+  /** 点下去实际发送的问题。 */
+  text: string;
+  /** 依据说明，只做 title，不占版面。 */
+  title?: string;
+}
+
+function buildChips(turn: Turn, books: string[]): Chip[] {
+  const out: Chip[] = [];
+  for (const item of turn.followups) {
+    if (out.length >= 4) break;
+    if (!item.text || item.text === turn.question) continue;
+    out.push({
+      key: `s-${item.text}`,
+      label: item.text,
+      text: item.text,
+      title: whyLabel(item.why),
+    });
+  }
+  for (const book of books.slice(0, 2)) {
+    if (out.length >= 4) break;
+    out.push({
+      key: `b-${book}`,
+      label: `《${book}》里还有别的说法吗？`,
+      text: `《${book}》里对这个问题还有别的论述吗？`,
+    });
+  }
+  return out;
+}
+
+function whyLabel(why?: string): string | undefined {
+  if (!why) return undefined;
+  if (why.startsWith("memory:")) return "依据：你确认过的长期记忆";
+  if (why.startsWith("chart:")) return "依据：这张盘面";
+  return undefined;
 }
 
 function Progress({ turn }: { turn: Turn }) {

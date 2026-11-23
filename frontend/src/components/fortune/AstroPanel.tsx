@@ -5,6 +5,7 @@ import { useState } from "react";
 import {
   ApiError,
   intakeFortune,
+  type AskFn,
   type AstroChart,
   type AstroInput,
   type IntakeNeedInput,
@@ -33,7 +34,7 @@ const CITIES = [
 const ELEMENTS = ["火", "土", "风", "水"];
 const MODALITIES = ["基本", "固定", "变动"];
 
-export function AstroPanel({ onChart, onAsk }: { onChart: (chart: AstroChart) => void; onAsk?: (question: string) => void }) {
+export function AstroPanel({ onChart, onAsk }: { onChart: (chart: AstroChart) => void; onAsk?: AskFn }) {
   const [date, setDate] = useState("");
   const [time, setTime] = useState("12:00");
   const [city, setCity] = useState(CITIES[0].name);
@@ -291,7 +292,7 @@ export function AstroPanel({ onChart, onAsk }: { onChart: (chart: AstroChart) =>
           </div>
 
           {params && (
-            <ReadingBox kind="astro" params={params} resetKey={chart.text} onAsk={onAsk} />
+            <ReadingBox kind="astro" resetKey={chart.text} onAsk={onAsk} />
           )}
         </>
       )}

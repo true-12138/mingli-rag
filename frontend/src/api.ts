@@ -71,6 +71,16 @@ export interface CitationRef {
   chunk_id: number;
 }
 
+// 回答之后的追问建议。后端用模板从盘面与已确认记忆里拼出来，零模型调用，
+// 所以结果一出来就能点；why 是依据标签（chart:* / memory:*），只用于 title。
+export interface Followup {
+  text: string;
+  why?: string;
+}
+
+/** 排盘面板里的提问入口：task=read 表示整盘解读，缺省是普通问答。 */
+export type AskFn = (question: string, task?: "ask" | "read") => void;
+
 export interface RouteInfo {
   tier: "small" | "large";
   model: string;
@@ -667,6 +677,12 @@ export interface DonePayload extends Record<string, unknown> {
   pending_actions?: PendingAction[];
   /** 这一轮走的是小模型还是大模型，以及为什么。老版本后端没有这一项。 */
   route?: RouteInfo | null;
+  /** 这一轮是普通问答（ask）还是整盘解读（read）。老版本后端没有这一项。 */
+  task?: "ask" | "read";
+  /** 模板追问，最多几条；老版本后端没有这一项。 */
+  followups?: Followup[];
+  /** 整盘解读时带回的一行摘要（不含出生信息），后续落库只存它。 */
+  chart_digest?: string | null;
 }
 
 export interface StreamHandlers {
@@ -705,6 +721,8 @@ export async function streamChat(
     // 排盘页算好的盘面，作为上下文带进这一问。后端只把它当既定事实，
     // 不作引用依据；盘面不落库，所以每一问都要重新带上。
     chart?: FortuneChart;
+    // read：整盘解读（盘面是主证据，引用可选）。缺省是 ask，走检索问答。
+    task?: "read";
   },
   handlers: StreamHandlers,
   signal?: AbortSignal,
