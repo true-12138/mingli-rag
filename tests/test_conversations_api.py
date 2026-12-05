@@ -34,6 +34,9 @@ def _rag_result():
 @pytest.fixture()
 def client(monkeypatch):
     monkeypatch.delenv("MINGLI_API_TOKEN", raising=False)
+    # 这组用例都桩在 rag.answer 上：关掉「命理题自动进工具 Agent」，让默认
+    # 命理题仍落单轮通道。自动选通道本身由 test_auto_mode.py 覆盖。
+    monkeypatch.setenv("MINGLI_LANE_AGENT", "off")
 
     # 每个测试一个独立的内存库；覆盖 get_session，接口不会碰 data/app.sqlite3。
     engine = make_engine("sqlite://")
@@ -93,7 +96,7 @@ def test_chat_stores_messages_and_reuses_history(client, monkeypatch):
     seen_history = []
 
     def fake_answer(question, top_k=5, mode="rrf", api_key=None, history=None,
-                    memories=None, chart=None, tier="auto"):
+                    memories=None, chart=None, tier="auto", chart_records=None):
         seen_history.append(history)
         return _rag_result()
 
@@ -168,7 +171,7 @@ def test_v1_requires_token_when_configured(client, monkeypatch):
 
 def test_chat_persists_run_and_tool_calls(client, monkeypatch):
     def fake_agent(question, max_steps=6, api_key=None, history=None, memories=None,
-                   chart=None, tier="auto"):
+                   chart=None, tier="auto", chart_records=None, approvals=None):
         out = _rag_result()
         out["llm_calls"] = 3
         out["trace"] = [{
@@ -211,14 +214,26 @@ def test_chat_persists_run_and_tool_calls(client, monkeypatch):
     assert [r["id"] for r in runs] == [body["run_id"]]
 
 
-def test_refusal_run_is_marked_refused(client, monkeypatch):
+def test_uncovered_classics_falls_back_instead_of_refusing(client, monkeypatch):
+    """古籍没依据时不再整题拒答：明确告知未覆盖，并改用日常回答。"""
+    import chat_reply
+
     def fake_answer(question, top_k=5, mode="rrf", api_key=None, history=None,
-                    memories=None, chart=None, tier="auto"):
+                    memories=None, chart=None, tier="auto", chart_records=None):
         out = _rag_result()
         out.update({"can_answer": False, "answer": "拒答", "citations": []})
         return out
 
+    def fake_chat(question, **kwargs):
+        return {
+            "answer": "按一般常识来说，股票短期涨跌没人能稳定预测，别把决定押在这上面。",
+            "can_answer": True,
+            "llm_calls": 1,
+            "citations": [],
+        }
+
     monkeypatch.setattr(api_conversations.rag, "answer", fake_answer)
+    monkeypatch.setattr(chat_reply, "answer", fake_chat)
     headers = {"X-Anonymous-Id": "anon-1"}
     conv = _create(client)
     body = client.post(
@@ -227,8 +242,11 @@ def test_refusal_run_is_marked_refused(client, monkeypatch):
         headers=headers,
     ).json()
     detail = client.get(f"/v1/runs/{body['run_id']}", headers=headers).json()
-    assert detail["status"] == "refused"
+    assert detail["status"] == "succeeded"
+    assert detail["can_answer"] is True
     assert detail["tool_calls"] == []
+    assert "古籍里没有找到直接对应的段落" in detail["answer"]
+    assert "一般常识" in detail["answer"]
 
 
 def test_failed_run_is_recorded(client, monkeypatch):
@@ -257,7 +275,7 @@ def test_failed_run_is_recorded(client, monkeypatch):
 
 def test_run_is_isolated_by_anonymous_id(client, monkeypatch):
     def fake_answer(question, top_k=5, mode="rrf", api_key=None, history=None,
-                    memories=None, chart=None, tier="auto"):
+                    memories=None, chart=None, tier="auto", chart_records=None):
         return _rag_result()
 
     monkeypatch.setattr(api_conversations.rag, "answer", fake_answer)
@@ -277,7 +295,7 @@ def test_memory_endpoints_and_chat_injection(client, monkeypatch):
     seen = []
 
     def fake_answer(question, top_k=5, mode="rrf", api_key=None, history=None,
-                    memories=None, chart=None, tier="auto"):
+                    memories=None, chart=None, tier="auto", chart_records=None):
         seen.append(memories)
         return _rag_result()
 
@@ -339,7 +357,7 @@ def test_memory_overwrite_requires_confirmation(client, monkeypatch):
         )]
 
     def fake_answer(question, top_k=5, mode="rrf", api_key=None, history=None,
-                    memories=None, chart=None, tier="auto"):
+                    memories=None, chart=None, tier="auto", chart_records=None):
         return _rag_result()
 
     monkeypatch.setattr(api_conversations.memory, "remember_from_turn", fake_remember)
@@ -409,7 +427,8 @@ def _parse_sse(text):
 
 def test_chat_stream_persists_turn_and_returns_ids(client, monkeypatch):
     async def fake_stream(question, top_k=5, api_key=None, history=None, memories=None,
-                          on_delta=None, on_step=None, client=None, chart=None, tier="auto"):
+                          on_delta=None, on_step=None, client=None, chart=None, tier="auto",
+                          chart_records=None):
         on_delta("测试")
         on_delta("回答")
         return dict(_rag_result(), usage={"total_tokens": 7})
@@ -465,7 +484,7 @@ def test_chat_stream_marks_run_failed_on_error(client, monkeypatch):
 
 def test_conversation_detail_keeps_citations_after_reload(client, monkeypatch):
     def fake_answer(question, top_k=5, mode="rrf", api_key=None, history=None,
-                    memories=None, chart=None, tier="auto"):
+                    memories=None, chart=None, tier="auto", chart_records=None):
         return _rag_result()
 
     monkeypatch.setattr(api_conversations.rag, "answer", fake_answer)

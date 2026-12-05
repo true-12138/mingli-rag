@@ -33,6 +33,8 @@ def _rag_result():
 @pytest.fixture()
 def client(monkeypatch):
     monkeypatch.delenv("MINGLI_API_TOKEN", raising=False)
+    # 反馈测试只关心落库，不测 Agent 循环；退回单轮检索，让 rag.answer 的桩生效。
+    monkeypatch.setenv("MINGLI_LANE_AGENT", "off")
     engine = make_engine("sqlite://")
     Base.metadata.create_all(engine)
     TestingSession = sessionmaker(bind=engine, expire_on_commit=False)

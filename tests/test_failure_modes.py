@@ -238,10 +238,10 @@ def test_intake_defaults_are_disclosed_not_silent(client):
     body = r.json()
 
     assert body["status"] == "ready"
-    assert body["defaults"] == {"minute": 0}
+    assert body["defaults"] == {"minute": 0, "tz": 8.0}
     assert any("0 分" in warning for warning in body["warnings"])
     # defaults 里只能出现可选字段，必填项不可能被默认值顶掉。
-    assert set(body["defaults"]) <= {"minute"}
+    assert set(body["defaults"]) <= {"minute", "tz"}
 
 
 def test_read_incomplete_params_returns_structured_400(client):

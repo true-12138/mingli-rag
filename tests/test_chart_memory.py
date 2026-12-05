@@ -70,7 +70,7 @@ def test_other_kinds_have_digests():
 
     face = {"kind": "physiognomy", "subject": "面相",
             "features": {"脸型": "方脸", "眉形": "剑眉"}}
-    assert chart_memory.summarize(face) == "面相 · 2 项自述特征"
+    assert chart_memory.summarize(face) == "面相 · 2 项识别特征"
 
 
 def test_invalid_chart_is_empty():
@@ -92,7 +92,7 @@ def test_history_block_header_and_limit():
         {"digest": "星盘 · 上升狮子"},              # 老字段名也认
         {"chart_digest": "塔罗 · 三张"},
         {"chart_digest": "姓名 · 李明"},
-        {"chart_digest": "手相 · 2 项自述特征"},
+        {"chart_digest": "手相 · 2 项识别特征"},
         {"chart_digest": "多出来的第六条"},
     ]
     block = chart_memory.history_block(records)
@@ -154,7 +154,7 @@ def test_params_astro_tarot_name():
 def test_params_never_store_physiognomy_features_or_whole_chart():
     face = {"kind": "physiognomy", "subject": "面相",
             "features": {"脸型": "方脸", "眉形": "剑眉"}}
-    # 相术没有可重算的参数，自述特征原文一个字都不落库
+    # 相术没有可重算的参数，识别特征原文一个字都不落库
     assert chart_memory.params(face) is None
     assert chart_memory.params({"kind": "bazi"}) is None
     assert chart_memory.params(None) is None

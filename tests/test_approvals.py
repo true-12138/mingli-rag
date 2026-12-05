@@ -164,14 +164,14 @@ def _chat_with_pending(client, monkeypatch, anon="anon-1", pending=None,
     }]
 
     def fake_agent(question, max_steps=6, api_key=None, history=None, memories=None,
-                   chart=None, tier="auto"):
+                   chart=None, tier="auto", chart_records=None, **kwargs):
         return _agent_result(pending_actions=pending)
 
     monkeypatch.setattr(api_conversations.agent, "agent_answer", fake_agent)
     conv_id = conversation_id or _create_conv(client, anon)
     r = client.post(
         f"/v1/conversations/{conv_id}/chat",
-        json={"question": "删掉全部", "mode": "agent"},
+        json={"question": "删掉全部羊刃记录", "mode": "agent"},
         headers={"X-Anonymous-Id": anon},
     )
     assert r.status_code == 200, r.text
@@ -545,7 +545,7 @@ def test_chat_passes_one_time_approval_callback_to_agent(client, monkeypatch):
     seen = []
 
     def fake_agent(question, max_steps=6, api_key=None, history=None, memories=None,
-                   approvals=None, chart=None, tier="auto"):
+                   approvals=None, chart=None, tier="auto", chart_records=None, **kwargs):
         assert approvals is not None
         seen.append(approvals("mcp__remote__delete_all", {"book": "全部"}))
         seen.append(approvals("mcp__remote__delete_all", {"book": "全部"}))
@@ -554,7 +554,7 @@ def test_chat_passes_one_time_approval_callback_to_agent(client, monkeypatch):
     monkeypatch.setattr(api_conversations.agent, "agent_answer", fake_agent)
     r = client.post(
         f"/v1/conversations/{body['conversation_id']}/chat",
-        json={"question": "确认后执行", "mode": "agent", "approvals": [token]},
+        json={"question": "确认后执行羊刃清理", "mode": "agent", "approvals": [token]},
         headers=headers,
     )
     assert r.status_code == 200, r.text
@@ -564,7 +564,7 @@ def test_chat_passes_one_time_approval_callback_to_agent(client, monkeypatch):
     seen.clear()
     r = client.post(
         f"/v1/conversations/{body['conversation_id']}/chat",
-        json={"question": "再试一次", "mode": "agent", "approvals": [token]},
+        json={"question": "再试一次羊刃清理", "mode": "agent", "approvals": [token]},
         headers=headers,
     )
     assert r.status_code == 200, r.text
@@ -576,7 +576,7 @@ def test_chat_stream_done_contains_pending_actions_with_id(client, monkeypatch):
 
     async def fake_stream(question, max_steps=6, api_key=None, history=None,
                           memories=None, on_delta=None, on_step=None, client=None,
-                          chart=None, tier="auto"):
+                          chart=None, tier="auto", chart_records=None, **kwargs):
         on_delta("测试回答")
         return _agent_result(pending_actions=[{
             "tool": "mcp__remote__delete_all",
@@ -590,7 +590,7 @@ def test_chat_stream_done_contains_pending_actions_with_id(client, monkeypatch):
 
     with client.stream(
         "POST", f"/v1/conversations/{conv_id}/chat/stream",
-        json={"question": "删掉全部", "mode": "agent"}, headers=headers,
+        json={"question": "删掉全部羊刃记录", "mode": "agent"}, headers=headers,
     ) as r:
         assert r.status_code == 200
         frames = _parse_sse("".join(r.iter_text()))

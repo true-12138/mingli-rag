@@ -117,10 +117,10 @@ def test_chat_routes_to_single_and_multi_agent(client, monkeypatch):
     monkeypatch.setattr(api.agent, "agent_answer", fake_agent)
     monkeypatch.setattr(api.agent_multi, "agent_answer", fake_multi)
 
-    r1 = client.post("/chat", json={"question": "q1", "mode": "agent", "max_steps": 4})
-    r2 = client.post("/chat", json={"question": "q2", "mode": "multi"})
+    r1 = client.post("/chat", json={"question": "羊刃分几种？", "mode": "agent", "max_steps": 4})
+    r2 = client.post("/chat", json={"question": "伤官见官怎么解？", "mode": "multi"})
     assert r1.status_code == r2.status_code == 200
-    assert calls == [("agent", "q1", 4), ("multi", "q2", 6)]
+    assert calls == [("agent", "羊刃分几种？", 4), ("multi", "伤官见官怎么解？", 6)]
     assert r1.json()["steps"] == 1
     assert r2.json()["plan"] == {"searches": ["羊刃"]}
 
@@ -449,14 +449,14 @@ def test_cache_hit_does_not_consume_quota(client, monkeypatch):
 
     monkeypatch.setattr(api.rag, "answer", fake_answer)
 
-    assert client.post("/chat", json={"question": "q1", "mode": "rag"}).status_code == 200
+    assert client.post("/chat", json={"question": "羊刃分几种？", "mode": "rag"}).status_code == 200
     # 同一问题命中缓存：额度已用完也不该 429
-    assert client.post("/chat", json={"question": "q1", "mode": "rag"}).status_code == 200
+    assert client.post("/chat", json={"question": "羊刃分几种？", "mode": "rag"}).status_code == 200
     # 新问题要打模型，额度 1 已用尽
-    blocked = client.post("/chat", json={"question": "q2", "mode": "rag"})
+    blocked = client.post("/chat", json={"question": "伤官见官怎么解？", "mode": "rag"})
     assert blocked.status_code == 429
     assert blocked.headers["retry-after"] == "3600"
-    assert calls == ["q1"]
+    assert calls == ["羊刃分几种？"]
 
 
 def test_chat_stream_cache_hit_returns_delta_and_done(client, monkeypatch):
@@ -481,3 +481,35 @@ def test_chat_stream_cache_hit_returns_delta_and_done(client, monkeypatch):
     assert frames[0][1]["text"] == "测试回答 [1]"
     assert frames[1][1]["cached"] is True
     assert frames[1][1]["usage"]["total_tokens"] == 0
+
+
+def test_reading_step_asks_for_intent_without_calling_model(client):
+    r = client.post("/v1/reading/step", json={"message": "你好"})
+    assert r.status_code == 200
+    data = r.json()
+    assert data["status"] == "need_intent"
+    assert {option["value"] for option in data["options"]} >= {
+        "daily", "relation", "wealth", "chart", "face", "palm",
+    }
+
+
+def test_reading_step_rejects_overlong_question(client):
+    r = client.post("/v1/reading/step", json={"question": "x" * 501})
+    assert r.status_code == 422
+
+
+def test_vision_analyze_validates_subject_and_content_type(client):
+    bad_subject = client.post(
+        "/v1/vision/analyze",
+        files={"file": ("face.png", b"\x89PNG", "image/png")},
+        data={"subject": "full_body"},
+    )
+    assert bad_subject.status_code == 400
+    assert "face" in bad_subject.json()["detail"]
+
+    not_image = client.post(
+        "/v1/vision/analyze",
+        files={"file": ("notes.txt", b"hello", "text/plain")},
+        data={"subject": "face"},
+    )
+    assert not_image.status_code == 400

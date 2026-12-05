@@ -167,7 +167,11 @@ class TestInterpretCoverage:
     """新增盘种时，/read 的每一张表都要有它；姓名就漏过一次。"""
 
     def test_every_readable_kind_has_hints_and_label(self):
-        assert set(KIND_LABELS) == set(SECTION_HINTS) == set(MODELS)
+        # compat 由两张已排好的盘直接算出，physiognomy 由识别特征卡生成，
+        # 都不走 intake 的表单录入，所以 MODELS 里没有它们；其余盘种三张表必须一一对应。
+        off_form = {"compat", "physiognomy"}
+        assert (set(KIND_LABELS) - off_form == set(SECTION_HINTS) - off_form
+                == set(MODELS))
 
     def test_name_read_builds_prompt(self, monkeypatch):
         """不真的调模型：桩掉检索和 _chat，只确认 prompt 里认得出姓名盘。"""

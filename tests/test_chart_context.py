@@ -103,7 +103,7 @@ def test_system_prompt_keeps_base_rules():
     assert chart_context.system_prompt(base, None) == base
 
 
-# ---------- 相术：特征卡是用户自述，不是识图结论 ----------
+# ---------- 相术：特征卡是照片识别量出来的，不是命运结论 ----------
 
 CARD = {
     "kind": "physiognomy",
@@ -117,8 +117,8 @@ def test_physiognomy_card_roundtrip():
     assert chart_context.normalize(CARD) is CARD
     block = chart_context.prompt_block(CARD)
     assert block.startswith("【盘面】")
-    assert "用户自述" in block
-    assert "不是图像识别结果" in block
+    assert "识别特征" in block
+    assert "不是命运结论" in block
     assert "方脸" in block
     # 不能照搬「程序按历法算出」的说法
     assert "历法" not in block
@@ -141,6 +141,14 @@ def test_physiognomy_retrieval_query_carries_features():
     assert "我适合做什么" in query
     for word in ("面相", "方脸", "剑眉", "阔口"):
         assert word in query
+
+
+def test_physiognomy_retrieval_query_adds_classical_synonyms():
+    # 用户写「痣」，古籍写「黑子」；不补这个同义词，检索停在「面无善痣」总论。
+    card = {"kind": "physiognomy", "subject": "面相", "features": {"痣": "右眉尾一颗"}}
+    query = chart_context.retrieval_query(card, "怎么看")
+    assert "黑子" in query
+    assert "右眉尾一颗" in query
 
 
 # ---------- RAG：盘面进 prompt，引用仍来自片段 ----------
@@ -249,7 +257,7 @@ def test_multi_agent_threads_chart_into_role_context(monkeypatch):
         return {"sufficient": False, "gaps": [], "reason": "无证据"}
 
     def fake_synthesize(question, evidence, pre_notes, verdict, out_of_scope,
-                        counter, api_key=None, history=""):
+                        counter, api_key=None, history="", chart=None):
         captured["synth_history"] = history
         return {"can_answer": False, "answer": "", "citations": []}
 

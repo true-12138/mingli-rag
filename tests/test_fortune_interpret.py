@@ -229,3 +229,48 @@ def test_read_without_chart_records_prompt_unchanged(monkeypatch):
 
     interpret.read(CHART)
     assert "【此前看过的盘" not in seen["messages"][1]["content"]
+
+
+PHYSIOGNOMY_CHART = {
+    "kind": "physiognomy",
+    "subject": "面相",
+    "features": {"脸型": "面圆", "眉形": "眉浓", "眼形": "眼圆"},
+    "note": "发际线看不全",
+}
+
+
+def test_read_accepts_physiognomy_chart(monkeypatch):
+    """回归：相术特征卡必须能进解读。
+
+    相术曾经只加了 _payload 和检索问句，忘了在 SECTION_HINTS / KIND_LABELS
+    里注册，真实的「看面相」一问就只回一句「解读生成失败」。
+    """
+    seen = {}
+
+    def fake_retrieve(chart, question=None, top_k=5):
+        return HITS, interpret._retrieval_query(chart, question)
+
+    reply = {
+        "summary": "面圆眉浓，给人亲切、做事有韧劲的感觉。",
+        "sections": [{"title": "整体印象", "content": "面圆的人多半随和 [1]。"}],
+        "citations": [1],
+        "disclaimer": "仅供文化参考",
+    }
+    monkeypatch.setattr(interpret, "_retrieve_fragments", fake_retrieve)
+    monkeypatch.setitem(sys.modules, "rag", _fake_rag(reply, seen))
+
+    result = interpret.read(PHYSIOGNOMY_CHART, question="我的面相怎么样？")
+
+    assert result["summary"].startswith("面圆")
+    user = seen["messages"][1]["content"]
+    # 特征卡是进 prompt 的「盘面」，用户补写的那句也在
+    assert "面圆" in user and "眉浓" in user and "发际线看不全" in user
+
+
+def test_every_chart_kind_is_registered_for_interpretation():
+    """chart_context.KINDS 里每一种盘，解读模块都要有类型名和分节提示。"""
+    import chart_context
+
+    for kind in chart_context.KINDS:
+        assert kind in interpret.SECTION_HINTS, kind
+        assert kind in interpret.KIND_LABELS, kind
