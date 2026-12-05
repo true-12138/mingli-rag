@@ -29,6 +29,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import asyncio
 
+import answer_policy
+import compliance
 import llm
 import tool_loop
 import tool_schema
@@ -195,6 +197,11 @@ searches 是必须分别去查的书，规则：
    《五行精纪》和《三命通会》各一本；问羊刃/病药/四病四药时再加上《神峰通考》。
 8. 《穷通宝鉴》的 query 用「日主+月令」（如「辛金六月」），不要写「调候」这种概括词；
    《子平真诠评注》按篇名/术语查（如「论正官」）。
+9. 评价类问题（「我的命好不好 / 这盘怎么样 / 我适合什么方向 / 是不是苦命」）
+   必须列出 2–3 条 searches：检索词用古书原词「何知富贵」「何知贫贱」「富贵」
+   「寿夭」「清浊」「日主强弱」「格局成败」；选书在《滴天髓阐微》《子平真诠评注》
+   《渊海子平》《三命通会》里挑确实有这些篇目的 2–3 本。
+   这类问题**不许**判成 out_of_scope。
 
 out_of_scope 只有在**整个问题的核心诉求**都超出语料时才为 true：
 纯金融涨跌预测、纯现代医学诊断、语料里没有的术数门类（如奇门遁甲起局）、
@@ -256,6 +263,10 @@ gaps 里每一项二选一：
    「是什么」；没有「所谓」「即」这类定义句式、只讲到用法和义理，也算 sufficient=true，
    不要把问题收窄成「形式化定义」再判不足。
 8. gaps 最多 2 条。
+9. 评价类问题（「我的命好不好 / 这盘怎么样 / 我适合什么方向 / 是不是苦命」）
+   不按普通检索题判：只要【问题】里带着盘面，或者任何一段原文谈到富贵贫贱、寿夭、
+   清浊、格局成败、日主强弱、何知章，就 sufficient=true。这类问题不需要「好命」的
+   定义句，别拿「没有定义」当缺口。只有盘面和这几类原文都没有时才 sufficient=false。
 """
 
 SYNTHESIZER_PROMPT = """你是古籍问答的终稿撰写者。只能使用给定材料里的信息，不得使用常识或记忆补充。
@@ -294,7 +305,7 @@ SYNTHESIZER_PROMPT = """你是古籍问答的终稿撰写者。只能使用给�
    答已有的项，其余直接写「片段中没有」，不要因为不全就整体拒答。
 10. 术语表条目（如 bazi-terms-*.txt）不是古籍 chunk，释义只能写进正文，
     不要放进 citations；citations 只填数字 chunk_id。
-"""
+""" + answer_policy.EVALUATION_RULE + answer_policy.PHYSIOGNOMY_ASK_RULE + answer_policy.PLAIN_FIRST_RULE + compliance.SYSTEM_RULES
 
 
 def _plan(question, counter, feedback="", api_key=None, history=""):
@@ -429,10 +440,13 @@ def _verify(question, evidence, pre_notes, out_of_scope, counter, api_key=None, 
     }
 
 
-def _synthesize(question, evidence, pre_notes, verdict, out_of_scope, counter, api_key=None, history=""):
+def _synthesize(question, evidence, pre_notes, verdict, out_of_scope, counter, api_key=None,
+                history="", chart=None):
+    import chart_context
+
     block = _evidence_block(evidence) or "（无原文证据）"
     return _ask_json(
-        SYNTHESIZER_PROMPT,
+        chart_context.system_prompt(SYNTHESIZER_PROMPT, chart),
         (history + chr(10) + chr(10) if history else "") +
         "【问题】\n{}\n\n【是否超出语料范围】{}\n\n【前置工具输出】\n{}\n\n"
         "【校验意见】\n{}{}\n\n【古籍原文证据】\n{}".format(
@@ -672,11 +686,13 @@ async def _averify(question, evidence, pre_notes, out_of_scope, counter, api_key
 
 
 async def _asynthesize(question, evidence, pre_notes, verdict, out_of_scope, counter,
-                       api_key=None, history="", on_delta=None, client=None):
+                       api_key=None, history="", on_delta=None, client=None, chart=None):
     """汇总员：多 Agent 唯一产出正文的角色，逐 token 从这里下发。"""
+    import chart_context
+
     block = _evidence_block(evidence) or "（无原文证据）"
     data = await _astream_json(
-        SYNTHESIZER_PROMPT,
+        chart_context.system_prompt(SYNTHESIZER_PROMPT, chart),
         ((history + chr(10) + chr(10)) if history else "") +
         "【问题】\n{}\n\n【是否超出语料范围】{}\n\n【前置工具输出】\n{}\n\n"
         "【校验意见】\n{}{}\n\n【古籍原文证据】\n{}".format(
@@ -778,8 +794,9 @@ def agent_answer(question, max_steps=MAX_STEPS, api_key=None, history=None, memo
                           plan["out_of_scope"], counter, api_key=api_key, history=hist_block)
 
     data = _synthesize(question, list(evidence.values()), context, verdict,
-                       plan["out_of_scope"], counter, api_key=api_key, history=hist_block)
-    res = _finalize(data, seen, trace)
+                       plan["out_of_scope"], counter, api_key=api_key, history=hist_block,
+                       chart=chart)
+    res = _finalize(data, seen, trace, chart=chart)
     res["llm_calls"] = counter["llm_calls"]
     res["rewritten_question"] = standalone
     res["history_turns"] = len(history)
@@ -876,10 +893,11 @@ async def agent_answer_stream(question, max_steps=MAX_STEPS, api_key=None, histo
     stage("synthesizer", status="start")
     data = await _asynthesize(question, list(evidence.values()), context, verdict,
                               plan["out_of_scope"], counter, api_key=api_key,
-                              history=hist_block, on_delta=on_delta, client=client)
+                              history=hist_block, on_delta=on_delta, client=client,
+                              chart=chart)
     stage("synthesizer", status="done")
 
-    res = _finalize(data, seen, trace)
+    res = _finalize(data, seen, trace, chart=chart)
     res["llm_calls"] = counter["llm_calls"]
     res["rewritten_question"] = standalone
     res["history_turns"] = len(history)

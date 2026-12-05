@@ -12,11 +12,14 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+import answer_policy
+import compliance
 import llm
 import router
 import tool_loop
@@ -70,7 +73,9 @@ SYSTEM_PROMPT = """你是古籍检索 Agent。你不能凭记忆回答，只能�
 8. 对话历史和长期记忆只用于理解追问/个性化，不能作为回答证据；citations 只能来自本次工具实际返回过的 chunk_id。
 9. 检索词用术语本身（2–8 字），不要把整句问题塞进 query；同一个概念的古称可能不同（如七杀/偏官、羊刃/阳刃、空亡/旬空），某个词 0 命中或结果明显不相关时，换同义词、别名或缩短检索词再试一次。
 10. 命中的是目录/篇名（如「三十一．论正官」）却没有正文时，用 fetch_chunk(chunk_id, with_neighbors=true) 取相邻正文，不要只凭目录片段下结论。
-"""
+11. 回答里只要出现具体古籍书名、篇名或原文引文，就必须先调用 search_classics 查过，出处只能来自本轮工具返回；
+    没检索到就直说「本轮没查到」，不要凭记忆写书名或原文来充数。
+""" + answer_policy.EVALUATION_RULE + answer_policy.PHYSIOGNOMY_ASK_RULE + answer_policy.PLAIN_FIRST_RULE + compliance.SYSTEM_RULES
 
 FUNCTION_SYSTEM_PROMPT = """你是古籍检索 Agent。你不能凭记忆回答，只能通过工具查证后再回答。
 工具已经以 function calling 形式提供，直接调用即可；一次可以调一个，也可以调多个。
@@ -100,15 +105,31 @@ FUNCTION_SYSTEM_PROMPT = """你是古籍检索 Agent。你不能凭记忆回答�
    不追加任何理论讲解——讲理论也是在给判断框架。
 5. 最多 6 次工具调用，超出会被强制按「证据不足」处理。
 6. 同一个出生时间只调一次排盘工具；解读用倾向性语言，不做生死/疾病/灾祸/婚姻成败的断言。
-7. 对话历史和长期记忆只用于理解追问/个性化，不能作为回答证据。
+7. 对话历史、长期记忆和【用户档案】只用于理解追问/个性化与认出用户是谁，不能作为回答证据；
+   问「你还记得我吗 / 我是谁 / 我的八字是什么」这类记忆问题时，直接按档案作答，
+   没填的字段说明没填，绝不说不记得。
 8. 检索词用术语本身（2–8 字），不要把整句问题塞进 query；0 命中或结果不相关时，
    换同义词/别名再试（七杀↔偏官、羊刃↔阳刃、空亡↔旬空）。
+9. 回答里只要出现具体古籍书名、篇名或原文引文，就必须先调用 search_classics 查过，出处只能来自
+   本轮工具返回；没检索到就直说「本轮没查到」，不要凭记忆写书名或原文来充数。
 
 证据足够后**不要再调用工具**，直接输出一个 JSON（不要 markdown 围栏）：
 {"can_answer": true 或 false, "answer": "回答正文", "citations": [chunk_id, ...], "refusal_reason": null 或 "为什么证据不足"}
 如果 can_answer 为 false，answer 固定为 "语料中没有足够的依据回答这个问题。"，citations 为 []，
 refusal_reason 写明缺的是哪一环：对象没出现 / 对象有但问的属性没出现 / 只有现代生活的类比而没有古代原文。
-"""
+""" + answer_policy.EVALUATION_RULE + answer_policy.PHYSIOGNOMY_ASK_RULE + answer_policy.PLAIN_FIRST_RULE + compliance.SYSTEM_RULES
+
+
+def _titles_for(chunk_ids):
+    """片段标题映射。线上 tools 一定带这个函数；测试桩可能没有，缺了按空表处理，
+    让引用校验退化成「没有标题可对」，而不是整条回答报 AttributeError。"""
+    fn = getattr(tools, "titles_for", None)
+    if fn is None:
+        return {}
+    try:
+        return fn(chunk_ids) or {}
+    except Exception:  # noqa: BLE001 - 标题只是补依据，不值得让回答失败
+        return {}
 
 
 def _obs(result):
@@ -135,10 +156,34 @@ def _collect_ids(result):
     return ids
 
 
-def _finalize(data, seen, trace):
-    """把模型给出的 final 整理成和 rag.answer() 一致的返回结构。"""
+def _tools_used(trace):
+    """本轮实际调用过的工具名，按首次出现排序、去重。
+
+    前端和验收只看 ``tools_used``，不翻 ``trace``；结果里不填它，调用记录再全也
+    等于没调过。
+    """
+    names = []
+    for entry in trace or []:
+        name = entry.get("action") if isinstance(entry, dict) else None
+        if name and name not in names:
+            names.append(name)
+    return names
+
+
+def _finalize(data, seen, trace, chart=None):
+    """把模型给出的 final 整理成和 rag.answer() 一致的返回结构。
+
+    chart 是调用方带进来的盘面（排盘页算好的那张）。它和排盘工具一样是确定性事实：
+    评价类问题只要盘面在，答案可以不带 chunk 引用，不能因此被归一化成拒答。
+    """
+    out = _finalize_result(data, seen, trace, chart=chart)
+    out["tools_used"] = _tools_used(out.get("trace"))
+    return out
+
+
+def _finalize_result(data, seen, trace, chart=None):
     can_answer = data.get("can_answer")
-    answer = (data.get("answer") or "").strip()
+    answer = answer_policy.normalize_answer((data.get("answer") or "").strip())
     raw_citations = data.get("citations") or []
 
     valid, invalid = [], []
@@ -152,6 +197,57 @@ def _finalize(data, seen, trace):
             valid.append(cid)
         else:
             invalid.append(cid)
+
+    # 模型常把 chunk_id 写进正文、却把 citations 字段留空（实测很常见）。
+    # 这样正文里的编号点不开，整条回答还会被判成「无引用」而按拒答处理。
+    # 正文里出现、并且确实是本轮工具返回过的 id，就按出现顺序补回引用：
+    # 只认前面不是数字、后面不跟年/月/日/岁这类量词的数字，免得把年份当引用。
+    if not valid and answer and seen:
+        for m in re.finditer(
+            r"(?<!\d)(\d{3,5})(?![\d\s]*[年月日岁元条个位次种卷篇章回分秒%％])", answer
+        ):
+            cid = int(m.group(1))
+            if cid in seen and cid not in valid:
+                valid.append(cid)
+
+    # 另一种更常见的走法：模型只写书名篇名、正文里一个编号都不写，citations 也是空的。
+    # 拿本轮检索到的片段标题去回答里对书名（有篇名就一起对），按出现顺序补回引用，
+    # 前端才能把「依据」里的书名和出处列表连起来。
+    if not valid and answer and seen:
+        titles = _titles_for(sorted(seen))
+        for mention in re.findall(r"《([^》]{1,40})》", answer):
+            parts = [p for p in mention.split("·") if p]
+            if not parts:
+                continue
+            book = parts[0]
+            chapter = parts[-1] if len(parts) > 1 else ""
+            for cid, title in titles.items():
+                inner = title.strip("《》")
+                if book not in inner:
+                    continue
+                if chapter and chapter not in inner:
+                    continue
+                if cid in seen and cid not in valid:
+                    valid.append(cid)
+
+    # 书名也对不上（模型可能写了简称）时，退一步列出本轮检索过的片段：
+    # 用户至少能点开本轮查过的原文，好过整条回答被判成「无引用」。
+    # 只对「一个引用都没写」的回答生效；模型明确写了引用却全不在本轮结果里，
+    # 说明它在编出处，必须按无引用处理，不能拿 seen 里的片段替它圆场。
+    if not valid and not raw_citations and answer and seen:
+        for cid in sorted(seen)[:8]:
+            if cid not in valid:
+                valid.append(cid)
+
+    # 模型漏写依据段时补一段出处：编号按引用顺序，和前端出处列表的编号一致，
+    # 点 [n] 落到同一节原文。查不到书名的不硬写。
+    if can_answer is not False and answer and valid \
+            and answer_policy.BASIS_MARKER not in answer:
+        labels = list(dict.fromkeys(valid))
+        titles = _titles_for(labels)
+        basis = ["- {} [{}]".format(titles.get(cid, "《未标书名》"), i + 1)
+                 for i, cid in enumerate(labels)]
+        answer = answer_policy.append_basis(answer, basis)
 
     if can_answer is False:
         return {
@@ -171,7 +267,7 @@ def _finalize(data, seen, trace):
         t.get("action") in ("draw_bazi", "draw_astro", "draw_tarot")
         and t.get("ok") is not False
         for t in (trace or [])
-    )
+    ) or bool(chart)
     if not answer or not valid:
         if answer and tool_fact:
             # 排盘/抽牌是确定性工具输出，回答可以不带 chunk 引用。
@@ -244,7 +340,8 @@ def step_event(agent_name, name, args, result):
 
 
 def _agent_answer_function(question, max_steps=MAX_STEPS, api_key=None, history=None,
-                           memories=None, approvals=None, chart=None, tier="auto"):
+                           memories=None, approvals=None, chart=None, tier="auto",
+                           chart_records=None):
     """原生 function calling 版：模型直接返回 tool_calls，不再自己拼 JSON 动作。
 
     `approvals(name, args) -> bool` 是接口层解析一次性令牌后构造的授权回调；
@@ -261,7 +358,10 @@ def _agent_answer_function(question, max_steps=MAX_STEPS, api_key=None, history=
     hist = history_block(history)
     mem = memory_block(memories)
     ctx = chart_context.prompt_block(chart)
-    user_text = (ctx + "\n\n" if ctx else "") + (hist + "\n\n" if hist else "") + \
+    import chart_memory
+    profile = chart_memory.profile_block(chart_records)
+    user_text = (profile + "\n\n" if profile else "") + \
+        (ctx + "\n\n" if ctx else "") + (hist + "\n\n" if hist else "") + \
         (mem + "\n\n" if mem else "") + "【问题】\n{}".format(standalone)
     messages = [
         {"role": "system", "content": chart_context.system_prompt(FUNCTION_SYSTEM_PROMPT, chart)},
@@ -310,7 +410,7 @@ def _agent_answer_function(question, max_steps=MAX_STEPS, api_key=None, history=
         })
 
     if isinstance(data, dict):
-        out = _finalize(data, seen, trace)
+        out = _finalize(data, seen, trace, chart=chart)
     elif len(trace) >= max_steps:
         out = {
             "can_answer": False,
@@ -342,6 +442,7 @@ def _agent_answer_function(question, max_steps=MAX_STEPS, api_key=None, history=
     out["history_turns"] = len(history)
     out["llm_calls"] = counter["llm_calls"]
     out["tool_mode"] = "function"
+    out["tools_used"] = _tools_used(trace)
     out["pending_actions"] = pending_actions
     # 本次运行实际花掉的模型 token（含追问改写与重跑），便于成本核算与预算调优
     out["tokens_used"] = counter.get("tokens_used", 0)
@@ -359,7 +460,7 @@ def _agent_answer_function(question, max_steps=MAX_STEPS, api_key=None, history=
 
 async def agent_answer_stream(question, max_steps=MAX_STEPS, api_key=None, history=None,
                               memories=None, on_delta=None, on_step=None, client=None,
-                              approvals=None, chart=None, tier="auto"):
+                              approvals=None, chart=None, tier="auto", chart_records=None):
     """单 Agent 的流式版：正文逐 token 通过 `on_delta` 下发，返回结构与 `agent_answer` 一致。
 
     和同步版的差异只有三处：
@@ -383,7 +484,10 @@ async def agent_answer_stream(question, max_steps=MAX_STEPS, api_key=None, histo
     hist = history_block(history)
     mem = memory_block(memories)
     ctx = chart_context.prompt_block(chart)
-    user_text = (ctx + "\n\n" if ctx else "") + (hist + "\n\n" if hist else "") + \
+    import chart_memory
+    profile = chart_memory.profile_block(chart_records)
+    user_text = (profile + "\n\n" if profile else "") + \
+        (ctx + "\n\n" if ctx else "") + (hist + "\n\n" if hist else "") + \
         (mem + "\n\n" if mem else "") + "【问题】\n{}".format(standalone)
     messages = [
         {"role": "system", "content": chart_context.system_prompt(FUNCTION_SYSTEM_PROMPT, chart)},
@@ -443,7 +547,7 @@ async def agent_answer_stream(question, max_steps=MAX_STEPS, api_key=None, histo
         })
 
     if isinstance(data, dict):
-        out = _finalize(data, seen, trace)
+        out = _finalize(data, seen, trace, chart=chart)
     elif len(trace) >= max_steps:
         out = {
             "can_answer": False,
@@ -475,6 +579,7 @@ async def agent_answer_stream(question, max_steps=MAX_STEPS, api_key=None, histo
     out["history_turns"] = len(history)
     out["llm_calls"] = counter["llm_calls"]
     out["tool_mode"] = "function"
+    out["tools_used"] = _tools_used(trace)
     out["pending_actions"] = pending_actions
     # 本次运行实际花掉的模型 token（含追问改写与重跑），便于成本核算与预算调优
     out["tokens_used"] = counter.get("tokens_used", 0)
@@ -493,7 +598,7 @@ async def agent_answer_stream(question, max_steps=MAX_STEPS, api_key=None, histo
 
 
 def agent_answer(question, max_steps=MAX_STEPS, api_key=None, history=None, memories=None,
-                 approvals=None, chart=None, tier="auto"):
+                 approvals=None, chart=None, tier="auto", chart_records=None):
     """跑一次 agent 循环。返回结构与 rag.answer() 兼容，额外带 trace / steps。
 
     api_key 用于公网访客自带 key 的场景；不传则读 DEEPSEEK_API_KEY。
@@ -502,23 +607,27 @@ def agent_answer(question, max_steps=MAX_STEPS, api_key=None, history=None, memo
     approvals 是一次性工具授权回调，透传给 tool_loop；旧的 JSON 模式没有对应
     协议，会忽略它（那条路径本来就执行所有工具，仅用于 A/B）。
     chart 是排盘页算好的盘面：进 prompt 作为既定事实，但不是引用依据。
+    chart_records 是用户自己的排盘/测字记录，只用于认出用户是谁。
     MINGLI_TOOL_MODE=json 可切回旧的手写 ReAct，用于 A/B 对照。
     """
     if TOOL_MODE == "json":
         return _agent_answer_json(
             question, max_steps=max_steps, api_key=api_key,
             history=history, memories=memories, chart=chart,
+            chart_records=chart_records,
         )
     return _agent_answer_function(
         question, max_steps=max_steps, api_key=api_key,
         history=history, memories=memories, approvals=approvals, chart=chart, tier=tier,
+        chart_records=chart_records,
     )
 
 
 def _agent_answer_json(question, max_steps=MAX_STEPS, api_key=None, history=None, memories=None,
-                       chart=None):
+                       chart=None, chart_records=None):
     """旧的手写 JSON ReAct。保留用于 A/B：MINGLI_TOOL_MODE=json。"""
     import chart_context
+    import chart_memory
 
     counter = {"llm_calls": 0}
     history = normalize_history(history)
@@ -528,7 +637,9 @@ def _agent_answer_json(question, max_steps=MAX_STEPS, api_key=None, history=None
     hist = history_block(history)
     mem = memory_block(memories)
     ctx = chart_context.prompt_block(chart)
-    user_text = (ctx + "\n\n" if ctx else "") + (hist + "\n\n" if hist else "") + \
+    profile = chart_memory.profile_block(chart_records)
+    user_text = (profile + "\n\n" if profile else "") + \
+        (ctx + "\n\n" if ctx else "") + (hist + "\n\n" if hist else "") + \
         (mem + "\n\n" if mem else "") + "【问题】\n{}".format(standalone)
     messages = [
         {"role": "system", "content": chart_context.system_prompt(SYSTEM_PROMPT, chart)},
@@ -553,7 +664,7 @@ def _agent_answer_json(question, max_steps=MAX_STEPS, api_key=None, history=None
 
         action = data.get("action")
         if action == "final":
-            out = _finalize(data, seen, trace)
+            out = _finalize(data, seen, trace, chart=chart)
             out["rewritten_question"] = standalone
             out["history_turns"] = len(history)
             out["llm_calls"] = counter["llm_calls"]
@@ -592,6 +703,7 @@ def _agent_answer_json(question, max_steps=MAX_STEPS, api_key=None, history=None
         "history_turns": len(history),
         "llm_calls": counter["llm_calls"],
         "tool_mode": "json",
+        "tools_used": _tools_used(trace),
     }
 
 

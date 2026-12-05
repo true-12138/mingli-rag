@@ -97,6 +97,11 @@ def _markdown(reading: dict) -> str:
             parts.append("## " + title)
         if body:
             parts.append(body)
+    # 依据放在大白话回答之后、免责声明之前：用户先看懂意思，再核对原话出处。
+    # AnswerBody 按【依据】拆成独立区块，Sources 在它下面列出可展开的原文。
+    basis = str(reading.get("basis") or "").strip()
+    if basis:
+        parts.append("【依据】\n" + basis)
     disclaimer = str(reading.get("disclaimer") or "").strip()
     if disclaimer:
         parts.append(disclaimer)

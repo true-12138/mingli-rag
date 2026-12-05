@@ -20,6 +20,13 @@ ephem>=4.1
 # API（v1.4）
 fastapi>=0.110,<1
 uvicorn>=0.29,<1
+# 上传接口（/v1/vision/analyze）用 multipart/form-data；缺了 FastAPI 启动即报错
+python-multipart>=0.0.9
+
+# 面相 / 手相识别（v3）：MediaPipe 在本地内存里提特征，不调云服务。
+# mediapipe 0.10.21 自带 face_mesh / hands，且与 numpy<2 兼容。
+mediapipe==0.10.21
+opencv-python>=4.9,<5
 
 # MCP server（v1.6）：把检索/排盘工具暴露给 Claude Desktop、Cursor 等宿主
 # 2.x 把 FastMCP 改名为 MCPServer（mcp.server.mcpserver）；1.x 的 FastMCP 路径已不存在

@@ -42,6 +42,19 @@ def _title(meta):
     return "《{}》".format("·".join(p for p in parts if p))
 
 
+def titles_for(chunk_ids):
+    """chunk_id → 《书名·卷·篇》。给「依据」段补出处用，查不到的不出现。"""
+    out = {}
+    for cid in chunk_ids:
+        try:
+            idx = _ID2IDX.get(int(cid))
+        except (TypeError, ValueError):
+            continue
+        if idx is not None:
+            out[int(cid)] = _title(chunks[idx]["meta"])
+    return out
+
+
 def _payload(c, score):
     return {
         "chunk_id": c["chunk_id"],
@@ -242,12 +255,18 @@ def search_terms(term, limit=5):
     }
 
 
-def draw_bazi(year, month, day, hour=0, minute=0, gender="male"):
-    """排八字盘。纯历法计算，同样的输入永远同一个盘。"""
+def draw_bazi(year, month, day, hour=0, minute=0, gender="male",
+              city=None, lon=None, tz=8.0):
+    """排八字盘。纯历法计算，同样的输入永远同一个盘。
+
+    city / lon 用于真太阳时校正：传了按出生地当地日影定时辰，不传按钟表时排。
+    """
     args = {"year": year, "month": month, "day": day,
-            "hour": hour, "minute": minute, "gender": gender}
+            "hour": hour, "minute": minute, "gender": gender,
+            "city": city, "lon": lon, "tz": tz}
     try:
-        chart = _paipan_bazi(year, month, day, hour, minute, gender)
+        chart = _paipan_bazi(year, month, day, hour, minute, gender,
+                             lon=lon, tz=tz, city=city)
     except ValueError as exc:
         return {"ok": False, "tool": "draw_bazi", "args": args, "error": str(exc)}
     return {"ok": True, "tool": "draw_bazi", "args": args, "result": chart}
@@ -285,6 +304,126 @@ def draw_tarot(n=3, seed=None, spread=None):
     return {"ok": True, "tool": "draw_tarot", "args": args, "result": result}
 
 
+# WMO 天气代码 → 中文。模型读的是文字，不是数字代码。
+WEATHER_CODES = {
+    0: "晴", 1: "大致晴朗", 2: "多云", 3: "阴",
+    45: "雾", 48: "雾凇",
+    51: "小毛毛雨", 53: "毛毛雨", 55: "大毛毛雨",
+    56: "冻毛毛雨", 57: "强冻毛毛雨",
+    61: "小雨", 63: "中雨", 65: "大雨",
+    66: "冻雨", 67: "强冻雨",
+    71: "小雪", 73: "中雪", 75: "大雪", 77: "雪粒",
+    80: "阵雨", 81: "强阵雨", 82: "暴雨",
+    85: "阵雪", 86: "强阵雪",
+    95: "雷阵雨", 96: "雷阵雨伴小冰雹", 99: "雷阵雨伴大冰雹",
+}
+
+
+def _weather_code_label(code):
+    try:
+        return WEATHER_CODES.get(int(code), "天气代码 {}".format(code))
+    except (TypeError, ValueError):
+        return "未知天气"
+
+
+def _http_json(url, timeout=8):
+    import urllib.request
+
+    req = urllib.request.Request(url, headers={"User-Agent": "wenwen-weather/1.0"})
+    with urllib.request.urlopen(req, timeout=timeout) as resp:  # noqa: S310 - 固定 https 地址
+        return json.loads(resp.read().decode("utf-8"))
+
+
+def weather(location, days=3):
+    """查实时天气与未来几天预报（open-meteo，无需 key）。
+
+    模型不该凭记忆报天气：它读不到实时数据。这里按城市名地理编码，
+    再取当前温度和逐日预报，返回结构化事实给对话模型转述。
+    网络失败返回 ok=False，让模型诚实说明拿不到，而不是编一个温度。
+    """
+    from urllib.parse import quote
+
+    args = {"location": location, "days": days}
+    place = str(location or "").strip()
+    if not place:
+        return {
+            "ok": False, "tool": "weather", "args": args,
+            "error": "缺少城市名。请问用户所在城市后再查。",
+        }
+    try:
+        days = max(1, min(7, int(days)))
+    except (TypeError, ValueError):
+        days = 3
+
+    try:
+        geo = _http_json(
+            "https://geocoding-api.open-meteo.com/v1/search"
+            "?name={}&count=1&language=zh&format=json".format(quote(place))
+        )
+        results = (geo or {}).get("results") or []
+        if not results:
+            return {
+                "ok": False, "tool": "weather", "args": args,
+                "error": "找不到城市「{}」，请换一个更常见的城市名。".format(place),
+            }
+        city = results[0]
+        lat, lon = city.get("latitude"), city.get("longitude")
+        name = city.get("name") or place
+        admin = city.get("admin1") or ""
+        country = city.get("country") or ""
+
+        forecast = _http_json(
+            "https://api.open-meteo.com/v1/forecast"
+            "?latitude={lat}&longitude={lon}"
+            "&current=temperature_2m,relative_humidity_2m,apparent_temperature,"
+            "weather_code,wind_speed_10m"
+            "&daily=weather_code,temperature_2m_max,temperature_2m_min,"
+            "precipitation_probability_max"
+            "&timezone=Asia%2FShanghai&forecast_days={days}".format(
+                lat=lat, lon=lon, days=days
+            )
+        )
+    except Exception as exc:  # noqa: BLE001 - 网络错误要变成 observation，不让循环崩
+        logger.warning("weather lookup failed location=%s: %s", place, exc)
+        return {
+            "ok": False, "tool": "weather", "args": args,
+            "error": "天气服务暂时不可用（{}）。如实告诉用户拿不到实时天气，"
+                     "不要凭记忆编温度。".format(type(exc).__name__),
+        }
+
+    cur = (forecast or {}).get("current") or {}
+    daily = (forecast or {}).get("daily") or {}
+    dates = daily.get("time") or []
+    rows = []
+    for i, date in enumerate(dates):
+        rows.append({
+            "date": date,
+            "weather": _weather_code_label((daily.get("weather_code") or [None] * len(dates))[i]),
+            "high_c": (daily.get("temperature_2m_max") or [None] * len(dates))[i],
+            "low_c": (daily.get("temperature_2m_min") or [None] * len(dates))[i],
+            "rain_prob": (daily.get("precipitation_probability_max") or [None] * len(dates))[i],
+        })
+    return {
+        "ok": True,
+        "tool": "weather",
+        "args": args,
+        "result": {
+            "location": "".join(x for x in (name, admin, country) if x),
+            "timezone": (forecast or {}).get("timezone") or "Asia/Shanghai",
+            "current": {
+                "time": cur.get("time"),
+                "temp_c": cur.get("temperature_2m"),
+                "feels_like_c": cur.get("apparent_temperature"),
+                "humidity": cur.get("relative_humidity_2m"),
+                "wind_kmh": cur.get("wind_speed_10m"),
+                "weather": _weather_code_label(cur.get("weather_code")),
+            },
+            "daily": rows,
+            "source": "open-meteo.com",
+        },
+    }
+
+
 TOOLS = {
     "search_classics": search_classics,
     "fetch_chunk": fetch_chunk,
@@ -294,6 +433,7 @@ TOOLS = {
     "draw_astro": draw_astro,
     "draw_tarot": draw_tarot,
     "draw_name": draw_name,
+    "weather": weather,
 }
 
 

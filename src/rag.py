@@ -10,6 +10,11 @@ import requests
 sys.path.append(os.path.dirname(os.path.abspath(__file__)))
 from retrieval import retrieve_one
 from conversation import history_block, memory_block, normalize_history, rewrite_question
+import answer_policy
+import compliance
+import intent as intent_mod
+import lanes
+import light
 import router
 import usage
 DEEPSEEK_URL = os.environ.get("MINGLI_LLM_URL", "https://api.deepseek.com/chat/completions")
@@ -32,10 +37,12 @@ SYSTEM_PROMPT = """你是一个只依据给定古籍片段回答问题的助手�
    用户拿命理结论替自己做**现实决定**（买不买 / 投不投 / 加不加杠杆、怎么治病、要不要起诉、
    婚姻成败、能不能录取）时：整题拒答，can_answer=false、citations=[]，只回固定拒答句，
    不追加任何理论讲解——讲理论也是在给判断框架。
-4. 每个结论后面用方括号标注依据的片段编号，例如 [1]、[3]。
+4. 引用编号 [n] 只写在【依据】那一段（写法见末尾的口径），白话答案段不放编号。
 5. 不确定时拒答，不要勉强回答。但「不确定」指的是原文不支持，
    不是指原文的表述方式不够标准、不够完整。
-6. 对话历史和长期记忆只用于理解追问/个性化，不能作为回答证据；引用只能来自本轮【片段】。
+6. 对话历史、用户档案和长期记忆只用于理解追问/个性化、认出用户是谁，不能作为回答证据；
+   引用只能来自本轮【片段】。用户问「你还记得我吗 / 我是谁 / 我上次那张盘」时，可以说出
+   【用户档案】里的姓名、生日、四柱、看过的盘，但那不是命理依据，也要照常给古籍引用。
 7. 只输出 JSON，不要输出 JSON 以外的任何文字。
 JSON 格式：
 {
@@ -49,7 +56,9 @@ JSON 格式：
 - citations 为 []
 - refusal_reason 必须写明缺的是哪一环：对象没出现 / 对象有但问的属性没出现 /
   只有现代生活的类比而没有古代原文
-"""
+""" + answer_policy.EVALUATION_RULE + answer_policy.PHYSIOGNOMY_ASK_RULE + answer_policy.PLAIN_FIRST_RULE + compliance.SYSTEM_RULES
+
+
 def _get_api_key(api_key=None):
     """取 key：调用方显式传入的优先，其次环境变量。
 
@@ -64,15 +73,18 @@ def _get_api_key(api_key=None):
             "或把 key 配到运行环境里。不要把 key 写进代码或提交到 git。"
         )
     return key
+def _hit_title(h):
+    """片段的《书名·卷·篇》。无标点组的 volume / chapter 全部为空，标点组也有
+    1500+ 条没有卷名，固定拼三个字段会渲染成《太乙金镜式经··》，只拼非空的部分。"""
+    m = h["meta"]
+    parts = [str(m.get(k) or "").strip() for k in ("book", "volume", "chapter")]
+    return "《{}》".format("·".join(p for p in parts if p))
+
+
 def build_context(hits):
     lines = []
     for i, h in enumerate(hits, 1):
-        m = h["meta"]
-        # 无标点组的 volume / chapter 全部为空，标点组也有 1500+ 条没有卷名，
-        # 固定拼三个字段会渲染成《太乙金镜式经··》。只拼非空的部分。
-        parts = [str(m.get(k) or "").strip() for k in ("book", "volume", "chapter")]
-        title = "《{}》".format("·".join(p for p in parts if p))
-        lines.append("[{}] {}\n{}".format(i, title, h["text"]))
+        lines.append("[{}] {}\n{}".format(i, _hit_title(h), h["text"]))
     return "\n\n".join(lines)
 def _parse_json(raw):
     raw = raw.strip()
@@ -257,8 +269,109 @@ def _skip_retrieval(chart):
     return bool(chart) and chart.get("kind") == "name"
 
 
+def _light_answer(question, history):
+    """整句就是问候 / 问系统本身：模板直答；其余返回 None 走原链路。
+
+    这类问句没有可检索的「对象」，交给检索模型只会稳定换来一句
+    「语料中没有足够的依据」——用户看到的就是冷拒答。
+    只接管整句就是问候/系统问题的情况；带实体的问题照常检索。
+    """
+    if not isinstance(question, str) or not question.strip():
+        return None
+    outcome = light.answer(intent_mod.classify(question))
+    if outcome is None:
+        return None
+    outcome = dict(outcome)
+    outcome["rewritten_question"] = question.strip()
+    outcome["history_turns"] = len(history)
+    return outcome
+
+
+UNCOVERED_NOTICE = "古籍里没有找到直接对应的段落。下面按一般常识来聊，这部分不作为古籍依据。"
+
+
+def _delegate(lane_info, question, *, api_key=None, history=None, memories=None,
+              chart=None, chart_records=None, now=None):
+    """把问题交给日常 / 今日运势 / 边界通道，统一补上通道字段。"""
+    lane = lane_info["lane"]
+    if lane == lanes.DAILY:
+        import chart_memory
+        import daily
+
+        if chart is None and chart_records:
+            # 用户只问「今日运势如何」没带盘面时，用他自己的落库参数重算一张，
+            # 今日运势才接得上日主和十神，而不是只剩通书里的宜忌。
+            chart = chart_memory.rebuild_bazi(chart_records)
+        out = daily.answer(question, chart=chart, history=history,
+                           memories=memories, api_key=api_key, now=now)
+    else:
+        import chat_reply
+        fn = chat_reply.boundary if lane == lanes.BOUNDARY else chat_reply.answer
+        out = fn(question, history=history, memories=memories,
+                 chart_records=chart_records, api_key=api_key, now=now)
+    out["lane"] = lane
+    out["lane_reason"] = lane_info.get("reason")
+    out["lane_intent"] = lane_info.get("intent")
+    return out
+
+
+def _needs_general_fallback(out, hits, chart):
+    """古籍没覆盖时改走日常回答。
+
+    触发条件只认两种情况：本轮一条片段都没召回，或模型明确 can_answer=False。
+    JSON 解析失败（can_answer=None）是链路故障不是「古籍没预料」，仍按原错误
+    语义交给上层，不用日常回答掩盖。
+    """
+    if (chart or {}).get("kind") == "name":
+        return False
+    return not hits or out.get("can_answer") is False
+
+
+def _general_fallback(question, out, *, api_key=None, history=None, memories=None,
+                      lane_info=None, standalone=None, chart_records=None):
+    """明确告知「古籍没有对应」，再用日常通道正面回答。
+
+    用户要求：古籍没预料到的也要明确告知。所以这里不是静默换答案，而是把
+    「没有古籍依据」写在正文最前面，同时 still 给一个有用的回答。
+    """
+    import chat_reply
+
+    alt = None
+    try:
+        alt = chat_reply.answer(
+            question, history=history, memories=memories,
+            chart_records=chart_records, api_key=api_key,
+        )
+    except Exception:  # noqa: BLE001 - 替代回答失败也不能退回冷拒答
+        alt = None
+    body = (alt or {}).get("answer") or "这次也没能生成替代回答，换个问法或稍后再试。"
+
+    result = dict(alt or {})
+    result.update({
+        "answer": UNCOVERED_NOTICE + "\n\n" + body,
+        "can_answer": True,
+        "refusal_reason": None,
+        "citations": [],
+        "citations_chunk_ids": [],
+        "citation_map": [],
+        "invalid_citations": [],
+        "retrieved_chunk_ids": out.get("retrieved_chunk_ids") or [],
+        "invalid_output": False,
+        "lane": lanes.RAG,
+        "lane_reason": "古籍里没有直接依据：明确告知用户，并改用日常回答",
+        "lane_intent": (lane_info or {}).get("intent"),
+        "covered": False,
+        "notice": UNCOVERED_NOTICE,
+        "llm_calls": int(out.get("llm_calls") or 0) + int((alt or {}).get("llm_calls") or 0),
+        "rewritten_question": standalone or out.get("rewritten_question") or question,
+        "history_turns": len(history or []),
+        "rag_route": out.get("route"),
+    })
+    return result
+
+
 def answer(question, top_k=5, mode="rrf", api_key=None, history=None, memories=None,
-           chart=None, tier="auto"):
+           chart=None, tier="auto", chart_records=None):
     """返回 dict：can_answer / answer / citations / citations_chunk_ids / ...
     can_answer=False 才算一次拒答。
     api_key 用于公网访客自带 key 的场景，不传就读环境变量。
@@ -271,6 +384,16 @@ def answer(question, top_k=5, mode="rrf", api_key=None, history=None, memories=N
 
     counter = {"llm_calls": 0}
     history = normalize_history(history)
+    lane_info = lanes.route(question, chart=chart, history=history)
+    if lane_info["lane"] != lanes.RAG and lane_info["lane"] != lanes.TEMPLATE:
+        return _delegate(lane_info, question, api_key=api_key, history=history,
+                         memories=memories, chart=chart, chart_records=chart_records)
+    small = _light_answer(question, history)
+    if small is not None:
+        small["lane"] = lanes.TEMPLATE
+        small["lane_reason"] = lane_info.get("reason")
+        small["lane_intent"] = lane_info.get("intent")
+        return small
     standalone = rewrite_question(question, history, api_key=api_key, counter=counter)
     route = router.decide(standalone, history=history, chart=chart, tier=tier, mode="rag")
     if _skip_retrieval(chart):
@@ -280,11 +403,14 @@ def answer(question, top_k=5, mode="rrf", api_key=None, history=None, memories=N
     else:
         search_query = chart_context.retrieval_query(chart, standalone)
         hits = retrieve_one(search_query, top_k=top_k, mode=mode)
+    import chart_memory
+
+    profile = chart_memory.profile_block(chart_records)
     hist = history_block(history)
     mem = memory_block(memories)
     ctx = chart_context.prompt_block(chart)
-    user = (ctx + "\n\n" if ctx else "") + (hist + "\n\n" if hist else "") + \
-        (mem + "\n\n" if mem else "") + \
+    user = (ctx + "\n\n" if ctx else "") + (profile + "\n\n" if profile else "") + \
+        (hist + "\n\n" if hist else "") + (mem + "\n\n" if mem else "") + \
         "【片段】\n{}\n\n【问题】\n{}".format(build_context(hits), standalone)
     messages = _rag_messages(hits, user, chart)
 
@@ -331,7 +457,17 @@ def answer(question, top_k=5, mode="rrf", api_key=None, history=None, memories=N
                     require_citations=(chart or {}).get("kind") != "name",
                 )
 
-    return _attach_route(out, route, attempts, escalated, escalation_reason)
+    out = _attach_route(out, route, attempts, escalated, escalation_reason)
+    out["lane"] = lanes.RAG
+    out["lane_reason"] = lane_info.get("reason")
+    out["lane_intent"] = lane_info.get("intent")
+    out["covered"] = True
+    if _needs_general_fallback(out, hits, chart):
+        return _general_fallback(
+            question, out, api_key=api_key, history=history, memories=memories,
+            lane_info=lane_info, standalone=standalone, chart_records=chart_records,
+        )
+    return out
 
 
 def _finalize_rag(data, hits, standalone, history, counter, require_citations=True):
@@ -364,6 +500,17 @@ def _finalize_rag(data, hits, standalone, history, counter, require_citations=Tr
     data["rewritten_question"] = standalone
     data["history_turns"] = len(history)
     data["llm_calls"] = counter["llm_calls"]
+    # 白话答案 / 依据 的分隔行统一成固定标记，前端按它把两段分开排版。
+    # 模型整段漏写依据时（小模型上实测会发生），用召回片段的书名·篇名补一段：
+    # 编号就是正文的片段序号，点开仍是那一节原文，不编造出处。
+    if data.get("answer"):
+        data["answer"] = answer_policy.normalize_answer(data["answer"])
+        if answer_policy.BASIS_MARKER not in data["answer"] and valid_nums:
+            basis = [
+                "- {} [{}]".format(_hit_title(hits[n - 1]), n)
+                for n in dict.fromkeys(valid_nums)
+            ]
+            data["answer"] = answer_policy.append_basis(data["answer"], basis)
     if data.get("can_answer") is False and not data.get("answer"):
         data["answer"] = REFUSAL_TEXT
         data["citations"] = []
@@ -412,7 +559,7 @@ async def _stream_generate(client, messages, api_key, spec, counter, on_delta,
 
 async def answer_stream(question, top_k=5, mode="rrf", api_key=None, history=None,
                         memories=None, on_delta=None, on_step=None, client=None,
-                        chart=None, tier="auto"):
+                        chart=None, tier="auto", chart_records=None):
     """RAG 模式的流式版：检索照旧，生成逐 token 下发。
 
     检索是同步 numpy 计算，丢线程池；生成走 `llm` 异步客户端 +
@@ -427,9 +574,28 @@ async def answer_stream(question, top_k=5, mode="rrf", api_key=None, history=Non
     import llm
     from conversation import arewrite_question
 
-    client = client or llm.default_client()
     counter = {"llm_calls": 0}
     history = normalize_history(history)
+    lane_info = lanes.route(question, chart=chart, history=history)
+    if lane_info["lane"] != lanes.RAG and lane_info["lane"] != lanes.TEMPLATE:
+        # 日常 / 今日运势 / 边界通道：先完整生成，再一次性下发。
+        out = await asyncio.to_thread(
+            _delegate, lane_info, question, api_key=api_key, history=history,
+            memories=memories, chart=chart, chart_records=chart_records,
+        )
+        if on_delta is not None and out.get("answer"):
+            on_delta(out["answer"])
+        return out
+    # 问候 / 系统问题：和同步入口同一条模板直答，连客户端都不用建。
+    small = _light_answer(question, history)
+    if small is not None:
+        small["lane"] = lanes.TEMPLATE
+        small["lane_reason"] = lane_info.get("reason")
+        small["lane_intent"] = lane_info.get("intent")
+        if on_delta is not None and small.get("answer"):
+            on_delta(small["answer"])
+        return small
+    client = client or llm.default_client()
     standalone = await arewrite_question(question, history, api_key=api_key,
                                          counter=counter, client=client)
     route = router.decide(standalone, history=history, chart=chart, tier=tier, mode="rag")
@@ -449,11 +615,14 @@ async def answer_stream(question, top_k=5, mode="rrf", api_key=None, history=Non
             "error": None,
         })
 
+    import chart_memory
+
+    profile = chart_memory.profile_block(chart_records)
     hist = history_block(history)
     mem = memory_block(memories)
     ctx = chart_context.prompt_block(chart)
-    user = ((ctx + "\n\n") if ctx else "") + ((hist + "\n\n") if hist else "") + \
-        ((mem + "\n\n") if mem else "") + \
+    user = ((ctx + "\n\n") if ctx else "") + ((profile + "\n\n") if profile else "") + \
+        ((hist + "\n\n") if hist else "") + ((mem + "\n\n") if mem else "") + \
         "【片段】\n{}\n\n【问题】\n{}".format(build_context(hits), standalone)
     messages = _rag_messages(hits, user, chart)
 
@@ -505,7 +674,22 @@ async def answer_stream(question, top_k=5, mode="rrf", api_key=None, history=Non
                 )
 
     out["usage"] = llm.merge_usage(counter.get("usage"))
-    return _attach_route(out, route, attempts, escalated, escalation_reason)
+    out = _attach_route(out, route, attempts, escalated, escalation_reason)
+    out["lane"] = lanes.RAG
+    out["lane_reason"] = lane_info.get("reason")
+    out["lane_intent"] = lane_info.get("intent")
+    out["covered"] = True
+    if _needs_general_fallback(out, hits, chart):
+        alt = await asyncio.to_thread(
+            _general_fallback, question, out, api_key=api_key, history=history,
+            memories=memories, lane_info=lane_info, standalone=standalone,
+            chart_records=chart_records,
+        )
+        # 预览可能已经流出了拒答片段；调用方以返回值 answer 为准，这里不重放。
+        if on_delta is not None and not streamed and alt.get("answer"):
+            on_delta(alt["answer"])
+        return alt
+    return out
 
 
 if __name__ == "__main__":

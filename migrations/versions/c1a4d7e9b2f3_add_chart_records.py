@@ -1,12 +1,13 @@
 """chart_records: 看过的盘（参数 + 摘要）
 
-只存重算一张盘所需的参数与一行认盘摘要，不存整盘、不存出生信息：
-- `params_json` 按 kind 白名单取字段，展示字段（如八字原始输入串）不进库；
+只存重算一张盘所需的参数与一行认盘摘要，不存整盘、不存解读正文：
+- `params_json` 按 kind 白名单取字段（出生年月日时、性别、城市等），
+  这是用户自己填过的信息，属于该用户、随会话级联删除；
 - `chart_digest` 是给下一轮上下文认指代用的，也用于同会话去重；
 - 随用户/会话级联删除。
 
 Revision ID: c1a4d7e9b2f3
-Revises: f7a3d9c2e0b4
+Revises: d4e8f1a6c2b7
 Create Date: 2026-11-23 10:00:00.000000
 """
 from typing import Sequence, Union

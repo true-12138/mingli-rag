@@ -383,7 +383,7 @@ class ChartRecord(Base):
 
     合规边界（用户 B 点拍板）：
     - `params_json` 只放**重算这张盘所必需的参数**（出生年月日时、性别、塔罗
-      seed 这类），不放完整排盘结果，也不放面相/手相的自述特征原文；
+      seed 这类），不放完整排盘结果，也不放面相/手相的识别特征原文；
     - `chart_digest` 是 chart_memory.summarize 出来的一行认盘摘要，进 prompt 时
       也明确标注「不作为回答证据」；
     - 随会话删除：conversation_id 有 ondelete CASCADE，删会话时这一行一起走。

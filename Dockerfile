@@ -8,6 +8,15 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 
 WORKDIR /app
 
+# OpenCV 与 MediaPipe 的 Linux wheel 依赖这几个系统库，slim 镜像里没有：
+# 缺 libGL / libglib 时 `import cv2` / `import mediapipe` 直接抛 ImportError，
+# 面相手相接口会 500。接口本身是懒加载的，不加这几行服务也能起，
+# 但「看面相 / 看手相」在线上就是坏的。
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends \
+         libgl1 libglib2.0-0 libsm6 libxext6 libxrender1 \
+    && rm -rf /var/lib/apt/lists/*
+
 # torch 必须先单独装 CPU 版：PyPI 上的 torch 会连带拖一长串 nvidia-* CUDA 包
 # （cudnn 519MB、cublas 等，合计 3GB+），而推理机没有 GPU，纯属浪费镜像和在港带宽。
 # download.pytorch.org/whl/cpu 只放 CPU wheel，装机实测 ~160MB/s。

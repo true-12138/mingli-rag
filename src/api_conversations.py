@@ -13,6 +13,7 @@ from __future__ import annotations
 import contextlib
 import json
 import logging
+import os
 import sys
 import time
 import uuid
@@ -30,7 +31,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import agent
 import agent_multi
+import lanes
 import chart_memory
+import dispatch
 import materials
 import memory
 import orchestrator
@@ -50,6 +53,38 @@ router = APIRouter(
     tags=["conversations"],
     dependencies=[Depends(_require_token)],
 )
+
+
+def _lane_agent_enabled() -> bool:
+    """命理题默认进工具 Agent：检索只是它调用的一个工具。
+
+    ``MINGLI_LANE_AGENT=off`` 可退回单轮检索（省 token、降延迟），
+    滚动发布或上游不稳时用。
+    """
+    raw = os.environ.get("MINGLI_LANE_AGENT", "on").strip().lower()
+    return raw not in ("off", "0", "false", "no")
+
+
+def _effective_mode(plan, lane_info, requested) -> str:
+    """按题目难度和适配度选通道，而不是认前端写死的 ``mode``。
+
+    前端一直传 ``mode="rag"``（历史默认值），拿它当用户选择就等于永远
+    走单轮检索。现在把它当 auto，真正决定的是意图计划：
+
+    - 医疗/投资/法律 → 边界通道；日常/今日运势/问候 → 单轮通道
+      （两条都由 ``lanes`` 判定，不进工具 Agent，避免冷拒答）；
+    - 命理题、深问/评价类且附盘 → ``multi``（多段综合，成本高）；
+    - 其余命理题 → ``agent``：查哪本书、要不要排盘、要不要取原文，
+      由模型在工具循环里自己决定；
+    - 客户端显式传 ``agent`` / ``multi`` 视为强制，覆盖自动判断。
+    """
+    if requested in ("agent", "multi"):
+        return requested
+    if lane_info.get("lane") != lanes.RAG:
+        return "rag"
+    if not _lane_agent_enabled():
+        return "rag"
+    return "multi" if getattr(plan, "path", "") == "multi" else "agent"
 
 
 # ---------- 请求 / 响应模型 ----------
@@ -218,6 +253,12 @@ class ConversationChatResponse(BaseModel):
     chart_digest: str | None = None
     # 回答后的追问建议：模板生成，零模型调用；click 即发送，不自动发。
     followups: list[dict[str, Any]] = Field(default_factory=list)
+    # 意图识别结果；shadow 阶段只用于对账，不改变回答路径。
+    intent: dict[str, Any] | None = None
+    # Router 计划与实际路径/档位的对比；MINGLI_DISPATCH=off 时不出现。
+    router_plan: dict[str, Any] | None = None
+    # 盘面能量雷达数据（八字五行 / 星盘四元素）；其他盘种没有。
+    radar: dict[str, Any] | None = None
     user_message_id: int
     assistant_message_id: int
 
@@ -920,8 +961,15 @@ def chat_in_conversation(
         path = orchestrator.route(req.task, req.chart)
     except orchestrator.ChartMissing as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+    # 先算一份 Router 计划：它决定走单轮通道、单 Agent 还是多智能体，
+    # 也决定档位。前端传的 mode 只作为「强制」提示参与。
+    lane_info = lanes.route(req.question, chart=req.chart, history=history)
+    plan = dispatch.plan(
+        req.question, task=req.task, mode=req.mode, tier=req.tier,
+        chart=req.chart, history=history,
+    )
     # Run.mode 只认 rag/agent/multi；「整体解读」由 task 表达，底层仍是检索作答。
-    run_mode = "rag" if path == "read" else req.mode
+    run_mode = "rag" if path == "read" else _effective_mode(plan, lane_info, req.mode)
     started = time.perf_counter()
     trace_id = uuid.uuid4().hex
     # 先落一条 running 记录：即使模型调用中途失败，数据库里也能看到这次运行。
@@ -940,12 +988,29 @@ def chat_in_conversation(
                 chart_records=chart_records, task="read",
             )
             result = orchestrator.read(ctx, api_key=key, top_k=req.top_k)
-        elif req.mode == "rag":
+        elif lane_info["lane"] != lanes.RAG:
+            # 日常/今日运势/边界/问候：即使请求选了 agent/multi 也由 rag.answer
+            # 转交对应通道，避免 Agent 在这些题上冷拒答。
             result = rag.answer(
                 req.question, top_k=req.top_k, api_key=key, history=history,
                 memories=memories, chart=req.chart, tier=req.tier,
+                chart_records=chart_records,
             )
-        elif req.mode == "agent":
+        elif run_mode == "rag":
+            # 日常/今日运势/边界/问候，或显式关掉 Agent：单轮通道。
+            result = rag.answer(
+                req.question, top_k=req.top_k, api_key=key, history=history,
+                memories=memories, chart=req.chart, tier=req.tier,
+                chart_records=chart_records,
+            )
+        elif run_mode == "multi":
+            # 深问/评价类 + 附盘：多段综合。成本高，只在计划判定需要时才走。
+            result = agent_multi.agent_answer(
+                req.question, max_steps=req.max_steps, api_key=key, history=history,
+                memories=memories, chart=req.chart,
+            )
+        else:
+            # 命理题默认进工具 Agent：检索、排盘、取原文都是模型自己调的工具。
             agent_kwargs: dict[str, Any] = {
                 "max_steps": req.max_steps,
                 "api_key": key,
@@ -953,16 +1018,12 @@ def chat_in_conversation(
                 "memories": memories,
                 "chart": req.chart,
                 "tier": req.tier,
+                "chart_records": chart_records,
             }
             # 没有令牌时不传 approvals，保持和测试/旧调用方的签名兼容。
             if approval is not None:
                 agent_kwargs["approvals"] = approval
             result = agent.agent_answer(req.question, **agent_kwargs)
-        else:
-            result = agent_multi.agent_answer(
-                req.question, max_steps=req.max_steps, api_key=key, history=history,
-                memories=memories, chart=req.chart,
-            )
     except requests.HTTPError as exc:
         status = exc.response.status_code if exc.response is not None else 502
         logger.warning("upstream failed trace_id=%s status=%s", trace_id, status)
@@ -984,6 +1045,15 @@ def chat_in_conversation(
         )
         raise HTTPException(status_code=500, detail="生成失败") from exc
 
+    if path != "read" and result.get("can_answer") is False:
+        # 古籍没覆盖：明确写在正文最前面，再改用日常回答，不冷拒答。
+        result = rag._general_fallback(
+            req.question, result, api_key=key, history=history,
+            memories=memories, lane_info=lane_info,
+            standalone=result.get("rewritten_question") or req.question,
+            chart_records=chart_records,
+        )
+
     elapsed_ms = (time.perf_counter() - started) * 1000
     tokens = usage.snapshot()
     METRICS.observe_llm(tokens)
@@ -991,6 +1061,14 @@ def chat_in_conversation(
         # 整体解读在 orchestrator.read 里已经带好追问；问答链路在这里补。
         orchestrator.attach_followups(result, req.chart, memories, req.question)
     result["task"] = req.task
+    # shadow：只补 intent / radar / 计划对比，不改变已经生成的结果。
+    dispatch.attach(
+        result, plan, chart=req.chart, actual_task=req.task,
+        actual_mode=run_mode,
+        # 整体解读不经过 router，实际档位记为未知。
+        actual_tier=(result.get("route") or {}).get("tier"),
+        logger=logger,
+    )
     return _persist_turn(session, conv, user, req, result, tokens, elapsed_ms,
                          run, trace_id, key, memories, mode=run_mode)
 
@@ -1110,7 +1188,13 @@ async def chat_in_conversation_stream(
         path = orchestrator.route(req.task, req.chart)
     except orchestrator.ChartMissing as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
-    run_mode = "rag" if path == "read" else req.mode
+    # 与同步入口同源：通道判定与计划在开流前算好，produce 里只负责执行。
+    lane_info = lanes.route(req.question, chart=req.chart, history=history)
+    plan = dispatch.plan(
+        req.question, task=req.task, mode=req.mode, tier=req.tier,
+        chart=req.chart, history=history,
+    )
+    run_mode = "rag" if path == "read" else _effective_mode(plan, lane_info, req.mode)
     started = time.perf_counter()
     trace_id = uuid.uuid4().hex
     run = await asyncio.to_thread(
@@ -1149,13 +1233,22 @@ async def chat_in_conversation_stream(
                 # 整体解读一次成文：用一段 delta 让前端按同一套渲染路径显示。
                 if result.get("answer"):
                     on_delta(result["answer"])
-            elif req.mode == "rag":
+            elif run_mode == "rag":
+                # 日常/今日运势/边界/问候，或显式关掉 Agent：单轮通道。
                 result = await rag.answer_stream(
                     req.question, top_k=req.top_k, api_key=key, history=history,
                     memories=memories, on_delta=on_delta, on_step=on_step, client=client,
-                    chart=req.chart, tier=req.tier,
+                    chart=req.chart, tier=req.tier, chart_records=chart_records,
                 )
-            elif req.mode == "agent":
+            elif run_mode == "multi":
+                # 深问/评价类 + 附盘：多段综合。
+                result = await agent_multi.agent_answer_stream(
+                    req.question, max_steps=req.max_steps, api_key=key, history=history,
+                    memories=memories, on_delta=on_delta, on_step=on_step,
+                    on_stage=on_stage, client=client, chart=req.chart,
+                )
+            else:
+                # 命理题默认路径：工具 Agent，检索只是它调用的一个工具。
                 agent_kwargs: dict[str, Any] = {
                     "max_steps": req.max_steps,
                     "api_key": key,
@@ -1166,16 +1259,11 @@ async def chat_in_conversation_stream(
                     "client": client,
                     "chart": req.chart,
                     "tier": req.tier,
+                    "chart_records": chart_records,
                 }
                 if approval is not None:
                     agent_kwargs["approvals"] = approval
                 result = await agent.agent_answer_stream(req.question, **agent_kwargs)
-            else:
-                result = await agent_multi.agent_answer_stream(
-                    req.question, max_steps=req.max_steps, api_key=key, history=history,
-                    memories=memories, on_delta=on_delta, on_step=on_step,
-                    on_stage=on_stage, client=client, chart=req.chart,
-                )
             elapsed_ms = (time.perf_counter() - started) * 1000
             tokens = result.get("usage")
             if tokens:
@@ -1183,6 +1271,13 @@ async def chat_in_conversation_stream(
             if path != "read":
                 orchestrator.attach_followups(result, req.chart, memories, req.question)
             result["task"] = req.task
+            # 与同步入口一致：shadow 只补字段与对账日志，不改回答。
+            dispatch.attach(
+                result, plan, chart=req.chart, actual_task=req.task,
+                actual_mode=run_mode,
+                actual_tier=(result.get("route") or {}).get("tier"),
+                logger=logger,
+            )
             out = await asyncio.to_thread(
                 _persist_turn, session, conv, user, req, result, tokens, elapsed_ms,
                 run, trace_id, key, memories, run_mode,

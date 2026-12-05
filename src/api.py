@@ -50,8 +50,10 @@ import agent
 import agent_multi
 import api_conversations
 import api_fortune
+import api_reading
 import gate
 import interpret
+import lanes
 import llm
 import rag
 import retrieval
@@ -105,6 +107,7 @@ app = FastAPI(
 )
 app.include_router(api_conversations.router)
 app.include_router(api_fortune.router)
+app.include_router(api_reading.router)
 # request id、结构化日志、/metrics 共用这一个中间件
 install_observability(app)
 
@@ -626,9 +629,16 @@ def chat(
     key = _api_key(x_deepseek_key)
     usage.reset()
 
+    lane_info = lanes.route(req.question, chart=req.chart, history=history)
     # 强制档位的请求不进语义缓存：缓存按 question/mode/top_k 命中，
     # 不区分 tier，会把「小模型答的」直接返给「强制大模型」的请求。
-    cache_ok = req.tier == "auto" and _cache_allowed(req, history, key, x_no_cache)
+    # 只有古籍通道可缓存：日常对话/今日运势带实时信息（天气、当日干支），
+    # 缓存一天会把昨天的天气和运势返给今天。
+    cache_ok = (
+        req.tier == "auto"
+        and lane_info["lane"] == lanes.RAG
+        and _cache_allowed(req, history, key, x_no_cache)
+    )
     cached: dict[str, Any] | None = None
     query_vec = None
     if cache_ok:
@@ -653,7 +663,9 @@ def chat(
     check_quota(x_anonymous_id, x_deepseek_key)
 
     try:
-        if req.mode == "rag":
+        if req.mode == "rag" or lane_info["lane"] != lanes.RAG:
+            # 非古籍通道（日常/今日运势/边界/问候）统一由 rag.answer 转交，
+            # 这样 agent / multi 模式也不会在这些题上冷拒答。
             result = rag.answer(
                 req.question, top_k=req.top_k, api_key=key, history=history,
                 chart=req.chart, tier=req.tier,
@@ -667,6 +679,13 @@ def chat(
             result = agent_multi.agent_answer(
                 req.question, max_steps=req.max_steps, api_key=key, history=history,
                 chart=req.chart,
+            )
+        # Agent 链路自己判了 can_answer=False：古籍没覆盖就明确告知并改用日常回答。
+        if result.get("can_answer") is False:
+            result = rag._general_fallback(
+                req.question, result, api_key=key, history=history,
+                lane_info=lane_info,
+                standalone=result.get("rewritten_question") or req.question,
             )
     except requests.HTTPError as exc:
         status = exc.response.status_code if exc.response is not None else 502
@@ -691,7 +710,7 @@ def chat(
         "elapsed_ms": round(elapsed_ms, 1),
         "usage": tokens,
     })
-    if cache_ok:
+    if cache_ok and result.get("lane", lanes.RAG) == lanes.RAG:
         semcache.remember(
             req.question, req.mode, req.top_k, result, query_vec=query_vec
         )
@@ -737,8 +756,13 @@ async def chat_stream(
     queue: "asyncio.Queue[str | None]" = asyncio.Queue()
     client = llm.default_client()
 
-    # 同同步接口：强制档位不复用语义缓存，避免档位串味。
-    cache_ok = req.tier == "auto" and _cache_allowed(req, history, key, x_no_cache)
+    lane_info = lanes.route(req.question, chart=req.chart, history=history)
+    # 同同步接口：强制档位不复用语义缓存，避免档位串味；非古籍通道不缓存。
+    cache_ok = (
+        req.tier == "auto"
+        and lane_info["lane"] == lanes.RAG
+        and _cache_allowed(req, history, key, x_no_cache)
+    )
     cached: dict[str, Any] | None = None
     query_vec = None
     if cache_ok:
@@ -793,7 +817,7 @@ async def chat_stream(
 
     async def produce() -> None:
         try:
-            if req.mode == "rag":
+            if req.mode == "rag" or lane_info["lane"] != lanes.RAG:
                 result = await rag.answer_stream(
                     req.question, top_k=req.top_k, api_key=key, history=history,
                     on_delta=on_delta, on_step=on_step, client=client,
@@ -811,6 +835,12 @@ async def chat_stream(
                     on_delta=on_delta, on_step=on_step, on_stage=on_stage, client=client,
                     chart=req.chart,
                 )
+            if result.get("can_answer") is False:
+                result = await asyncio.to_thread(
+                    rag._general_fallback, req.question, result, api_key=key,
+                    history=history, lane_info=lane_info,
+                    standalone=result.get("rewritten_question") or req.question,
+                )
             elapsed_ms = (time.perf_counter() - started) * 1000
             out = dict(result)
             out.update({
@@ -822,7 +852,7 @@ async def chat_stream(
             tokens = out.get("usage")
             if tokens:
                 METRICS.observe_llm(tokens)
-            if cache_ok:
+            if cache_ok and result.get("lane", lanes.RAG) == lanes.RAG:
                 await asyncio.to_thread(
                     semcache.remember,
                     req.question,

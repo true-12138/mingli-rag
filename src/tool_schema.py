@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""8 个工具的 OpenAI function calling 声明。
+"""9 个工具的 OpenAI function calling 声明。
 
 写成显式 schema 而不是从函数签名反射生成，是为了控制 description——
 模型靠它决定「什么时候该调这个工具、query 写什么」，这层信息签名里没有。
@@ -86,6 +86,7 @@ SCHEMAS = [
             "description": (
                 "排八字盘：返回四柱、藏干、十神、五行和大运。纯历法计算，"
                 "同样的输入永远同一个盘；返回值是既成事实，不要重算或补充盘里没有的神煞。"
+                "知道出生地就传 city 或 lon，排盘会先做真太阳时校正（时辰可能因此改变）。"
             ),
             "parameters": {
                 "type": "object",
@@ -96,6 +97,9 @@ SCHEMAS = [
                     "hour": {"type": "integer", "description": "小时 0–23，不知道就传 0", "default": 0},
                     "minute": {"type": "integer", "description": "分钟 0–59", "default": 0},
                     "gender": {"type": "string", "enum": ["male", "female"], "default": "male"},
+                    "city": {"type": "string", "description": "出生城市名，如「杭州」；用于真太阳时校正"},
+                    "lon": {"type": "number", "description": "出生地经度（东经为正），比城市更准"},
+                    "tz": {"type": "number", "description": "出生地时区，默认 8.0（东八区）", "default": 8.0},
                 },
                 "required": ["year", "month", "day"],
             },
@@ -148,6 +152,30 @@ SCHEMAS = [
     {
         "type": "function",
         "function": {
+            "name": "weather",
+            "description": (
+                "查实时天气和未来几天预报（open-meteo，无需 key）。"
+                "用户问天气、气温、下不下雨、要不要带伞时调用；"
+                "location 传城市名（如「深圳」「杭州」），不知道城市就先问用户。"
+                "返回的是实时数据，回答时以它为准，不要凭记忆编温度。"
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "location": {"type": "string", "description": "城市名，如「深圳」"},
+                    "days": {
+                        "type": "integer",
+                        "description": "预报天数 1–7，默认 3",
+                        "default": 3,
+                    },
+                },
+                "required": ["location"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
             "name": "draw_tarot",
             "description": "抽塔罗牌。seed 固定时结果可复现。",
             "parameters": {
@@ -170,7 +198,7 @@ NAME2SCHEMA = {s["function"]["name"]: s for s in SCHEMAS}
 
 
 def all_schemas():
-    """内置 8 个 + 已挂载的外部 MCP 工具。
+    """内置 9 个 + 已挂载的外部 MCP 工具。
 
     `SCHEMAS` 保持静态，单测和文档都以它为准；外部工具只有在
     `mcp_servers.json` 存在时才会出现，没配置就原样返回。

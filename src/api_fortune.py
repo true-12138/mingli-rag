@@ -70,7 +70,10 @@ class ReadRequest(BaseModel):
 # ---------- 盘面计算 ----------
 
 def _bazi_chart(req: BaziRequest) -> dict[str, Any]:
-    return paipan_bazi(req.year, req.month, req.day, req.hour, req.minute, req.gender)
+    return paipan_bazi(
+        req.year, req.month, req.day, req.hour, req.minute, req.gender,
+        lon=req.lon, tz=req.tz, city=req.city,
+    )
 
 
 def _astro_chart(req: AstroRequest) -> dict[str, Any]:

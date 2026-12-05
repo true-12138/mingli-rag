@@ -37,6 +37,10 @@ class BirthRequest(BaseModel):
 
 class BaziRequest(BirthRequest):
     gender: Literal["male", "female"] = "male"
+    # 出生地用于真太阳时校正：给 lon 用 lon，只给城市名就查表；都没有则按钟表时排。
+    city: str | None = Field(default=None, max_length=40)
+    lon: float | None = Field(default=None, ge=-180, le=180)
+    tz: float = Field(default=8.0, ge=-12, le=14)
 
 
 class AstroRequest(BirthRequest):
@@ -96,6 +100,15 @@ FIELD_SPECS: dict[str, tuple[dict[str, Any], ...]] = {
         {"name": "gender", "label": "性别", "type": "enum", "required": True,
          "options": ["male", "female"], "option_labels": {"male": "男", "female": "女"},
          "ask": "性别是？（传统排盘用性别定大运顺逆）"},
+        {"name": "city", "label": "出生城市", "type": "str", "required": False,
+         "max_length": 40, "example": "杭州",
+         "ask": "出生在哪个城市？（用于真太阳时校正时辰；不知道可以不填，按钟表时排）"},
+        {"name": "lon", "label": "出生地经度", "type": "float", "required": False,
+         "min": -180, "max": 180, "example": 120.16,
+         "ask": "出生地经度？（知道具体经度可手填，比城市更准）"},
+        {"name": "tz", "label": "时区", "type": "float", "required": False,
+         "min": -12, "max": 14, "example": 8,
+         "ask": "出生地时区是几？（默认东八区 8）"},
     ),
     "astro": _YMD + _HOUR + (
         {"name": "city", "label": "出生城市", "type": "str", "required": False,
@@ -242,6 +255,11 @@ def _warnings(kind: str, defaults: dict[str, Any],
     out = []
     if "minute" in defaults:
         out.append("未填写出生分钟，按 %s 分计算。" % defaults["minute"])
+    if kind == "bazi" and not data.get("lon") and not data.get("city"):
+        out.append(
+            "未提供出生地，按出生地钟表时排盘，未做真太阳时校正；"
+            "出生地在东八区西部时，时辰可能差出半小时以上。"
+        )
     if kind == "astro" and "city" in defaults:
         if "lat" in defaults and "lon" in defaults:
             out.append(

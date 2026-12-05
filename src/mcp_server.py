@@ -152,16 +152,21 @@ def draw_bazi(
     hour: int = 0,
     minute: int = 0,
     gender: Literal["male", "female"] = "male",
+    city: str | None = None,
+    lon: float | None = None,
+    tz: float = 8.0,
 ) -> dict:
     """排八字盘。
 
     Args:
-        year/month/day/hour/minute: 出生地当地公历时间（不是 UTC）。
+        year/month/day/hour/minute: 出生地当地钟表时间（不是 UTC）。
         gender: male / female，只影响大运顺逆与起运岁数。
+        city/lon/tz: 出生地，用于真太阳时校正；都不给则按钟表时排。
     """
     return _result(tools.call(
         "draw_bazi", year=year, month=month, day=day,
         hour=hour, minute=minute, gender=gender,
+        city=city, lon=lon, tz=tz,
     ))
 
 
