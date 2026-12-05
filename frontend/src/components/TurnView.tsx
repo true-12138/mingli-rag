@@ -6,6 +6,7 @@ import { loadTerms } from "../termCache";
 import type { Turn } from "../useChat";
 import { ActionCard } from "./ActionCard";
 import { AnswerBody } from "./AnswerBody";
+import { ComplianceNote } from "./ComplianceNote";
 import { Sources } from "./Sources";
 
 interface Props {
@@ -22,6 +23,13 @@ interface Focus {
   chunkId: number;
   nonce: number;
 }
+
+const LANE_LABEL: Record<Exclude<NonNullable<Turn["lane"]>, "template">, string> = {
+  rag: "古籍问答",
+  chat: "日常对话",
+  daily: "今日运势",
+  boundary: "边界回答",
+};
 
 export function TurnView({ turn, chunks, streaming, busy, onAsk, onContinue }: Props) {
   const [focus, setFocus] = useState<Focus | null>(null);
@@ -60,15 +68,24 @@ export function TurnView({ turn, chunks, streaming, busy, onAsk, onContinue }: P
   // 引用书目追加在后。拒答和空回答都不出追问。
   const chips = finished && turn.answer && !refusal ? buildChips(turn, citedBooks) : [];
 
+  // 通道徽标：先告诉用户这句是从古籍来的，还是日常聊、今日运势、边界回答。
+  // 问候这类零成本速答不出徽标，免得一行元信息被填满。
+  const laneLabel = !turn.lane || turn.lane === "template" ? "" : LANE_LABEL[turn.lane];
+  const uncovered = turn.lane === "rag" && turn.covered === false;
+
   // 路由徽标：只说明这一轮用了哪一档，不抢正文注意力。
+  // 日常/运势/边界本来就没有古籍路由，两个徽标并排只是噪音。
   const route = turn.route;
-  const routeLabel = !route
-    ? ""
-    : route.escalated
-      ? "速答 → 精答"
-      : route.tier === "large"
-        ? "精答"
-        : "速答";
+  const routeLabel =
+    turn.lane && turn.lane !== "rag"
+      ? ""
+      : !route
+        ? ""
+        : route.escalated
+          ? "速答 → 精答"
+          : route.tier === "large"
+            ? "精答"
+            : "速答";
   const routeTitle = route
     ? [route.model, route.reason, route.forced ? "手动指定" : ""].filter(Boolean).join(" · ")
     : "";
@@ -163,6 +180,20 @@ export function TurnView({ turn, chunks, streaming, busy, onAsk, onContinue }: P
 
           {finished && turn.answer && (
             <div className="turn__meta">
+              {uncovered ? (
+                <span
+                  className="turn__lane turn__lane--uncovered"
+                  title={turn.laneReason || "古籍里没有直接依据，这句按一般常识回答"}
+                >
+                  古籍未覆盖 · 常识答
+                </span>
+              ) : (
+                laneLabel && (
+                  <span className="turn__lane" title={turn.laneReason || undefined}>
+                    {laneLabel}
+                  </span>
+                )
+              )}
               {routeLabel && (
                 <span
                   className={`turn__tier${route?.escalated ? " turn__tier--escalated" : ""}`}
@@ -199,6 +230,9 @@ export function TurnView({ turn, chunks, streaming, busy, onAsk, onContinue }: P
               ))}
             </div>
           )}
+
+          {/* 固定合规提示：每条成稿回答下方都有一行，拒答与半截回答不重复挂。 */}
+          {finished && turn.answer && !refusal && <ComplianceNote />}
         </div>
       </div>
     </article>

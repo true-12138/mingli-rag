@@ -17,6 +17,18 @@ export function splitDate(value: string): Ymd | null {
   return { year, month, day };
 }
 
+/** {1995, 8, 20} → "1995-08-20"；用于从会话存档回填表单。 */
+export function joinDate(year: number, month: number, day: number): string {
+  const pad = (value: number) => String(value).padStart(2, "0");
+  return `${String(year).padStart(4, "0")}-${pad(month)}-${pad(day)}`;
+}
+
+/** {13, 5} → "13:05"；用于从会话存档回填表单。 */
+export function joinTime(hour: number, minute: number): string {
+  const pad = (value: number) => String(value).padStart(2, "0");
+  return `${pad(hour)}:${pad(minute)}`;
+}
+
 /** "14:30" → {hour, minute}；空值按 12:00 算，不给时辰时至少日柱是准的。 */
 export function splitTime(value: string): { hour: number; minute: number } {
   const match = /^(\d{1,2}):(\d{2})$/.exec(value.trim());

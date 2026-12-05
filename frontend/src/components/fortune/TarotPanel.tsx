@@ -4,6 +4,7 @@ import { useState } from "react";
 
 import { ApiError, drawTarot, type AskFn, type TarotChart, type TarotInput } from "../../api";
 import { ReadingBox } from "./ReadingBox";
+import { readPanel, savePanel } from "./session";
 
 const SPREADS: { key: TarotInput["spread"]; label: string; count: number }[] = [
   { key: "single", label: "单张", count: 1 },
@@ -11,10 +12,20 @@ const SPREADS: { key: TarotInput["spread"]; label: string; count: number }[] = [
   { key: "cross", label: "五张", count: 5 },
 ];
 
+function isSpread(value: unknown): value is TarotInput["spread"] {
+  return value === "single" || value === "three" || value === "cross";
+}
+
 export function TarotPanel({ onChart, onAsk }: { onChart: (chart: TarotChart) => void; onAsk?: AskFn }) {
-  const [spread, setSpread] = useState<TarotInput["spread"]>("three");
-  const [chart, setChart] = useState<TarotChart | null>(null);
-  const [lastInput, setLastInput] = useState<TarotInput | null>(null);
+  // 会话存档：切走再回来，牌面和牌阵都还在（seed 也在 chart 里）。
+  const [saved] = useState(() => readPanel<TarotChart>("tarot"));
+  const savedInput = saved?.input;
+  const savedSpread = savedInput && isSpread(savedInput.spread) ? savedInput.spread : "three";
+  const [spread, setSpread] = useState<TarotInput["spread"]>(savedSpread);
+  const [chart, setChart] = useState<TarotChart | null>(() => saved?.chart ?? null);
+  const [lastInput, setLastInput] = useState<TarotInput | null>(() =>
+    saved ? { spread: savedSpread } : null,
+  );
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -28,6 +39,8 @@ export function TarotPanel({ onChart, onAsk }: { onChart: (chart: TarotChart) =>
       setChart(next);
       onChart(next);
       setLastInput(input);
+      // 存进会话：切走再回来这张牌面还在，解读时 seed 也对得上。
+      savePanel("tarot", next, { ...input });
     } catch (err) {
       setError(err instanceof ApiError ? err.message : "生成牌面失败了，请再试一次");
     } finally {
@@ -108,7 +121,7 @@ export function TarotPanel({ onChart, onAsk }: { onChart: (chart: TarotChart) =>
           </div>
 
           {params && (
-            <ReadingBox kind="tarot" resetKey={String(chart.seed)} onAsk={onAsk} />
+            <ReadingBox kind="tarot" onAsk={onAsk} />
           )}
         </>
       )}

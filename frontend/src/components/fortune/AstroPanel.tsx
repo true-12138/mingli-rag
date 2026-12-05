@@ -11,37 +11,38 @@ import {
   type IntakeNeedInput,
 } from "../../api";
 import { AstroWheel } from "./AstroWheel";
+import { ChartRadar } from "./ChartRadar";
 import { Questionnaire } from "./Questionnaire";
 import { ReadingBox } from "./ReadingBox";
-import { splitDate, splitTime } from "./datetime";
-
-const CITIES = [
-  { name: "北京", lat: 39.9, lon: 116.4 },
-  { name: "上海", lat: 31.23, lon: 121.47 },
-  { name: "广州", lat: 23.13, lon: 113.26 },
-  { name: "深圳", lat: 22.54, lon: 114.06 },
-  { name: "成都", lat: 30.57, lon: 104.07 },
-  { name: "杭州", lat: 30.27, lon: 120.16 },
-  { name: "西安", lat: 34.34, lon: 108.94 },
-  { name: "武汉", lat: 30.59, lon: 114.31 },
-  { name: "哈尔滨", lat: 45.8, lon: 126.53 },
-  { name: "乌鲁木齐", lat: 43.83, lon: 87.62 },
-  { name: "拉萨", lat: 29.65, lon: 91.14 },
-  { name: "香港", lat: 22.32, lon: 114.17 },
-  { name: "台北", lat: 25.03, lon: 121.57 },
-];
+import { CITIES } from "./cities";
+import { joinDate, joinTime, splitDate, splitTime } from "./datetime";
+import { readPanel, savePanel } from "./session";
 
 const ELEMENTS = ["火", "土", "风", "水"];
 const MODALITIES = ["基本", "固定", "变动"];
 
 export function AstroPanel({ onChart, onAsk }: { onChart: (chart: AstroChart) => void; onAsk?: AskFn }) {
-  const [date, setDate] = useState("");
-  const [time, setTime] = useState("12:00");
-  const [city, setCity] = useState(CITIES[0].name);
-  const [lat, setLat] = useState(String(CITIES[0].lat));
-  const [lon, setLon] = useState(String(CITIES[0].lon));
-  const [chart, setChart] = useState<AstroChart | null>(null);
-  const [lastInput, setLastInput] = useState<AstroInput | null>(null);
+  // 会话存档：切回来时盘、出生信息和经纬度都按上次的来。
+  // 星盘 chart.input 只有 solar 串，日期/钟点回填要用存档里的 params。
+  const [saved] = useState(() => readPanel<AstroChart>("astro"));
+  const savedInput = saved?.input as Partial<AstroInput> | undefined;
+  const [date, setDate] = useState(() => {
+    if (!savedInput || savedInput.year == null || savedInput.month == null || savedInput.day == null) {
+      return "";
+    }
+    return joinDate(savedInput.year, savedInput.month, savedInput.day);
+  });
+  const [time, setTime] = useState(() => {
+    if (!savedInput || savedInput.hour == null || savedInput.minute == null) return "12:00";
+    return joinTime(savedInput.hour, savedInput.minute);
+  });
+  const [city, setCity] = useState(() => saved?.chart.input.city ?? CITIES[0].name);
+  const [lat, setLat] = useState(() => String(saved?.chart.input.lat ?? CITIES[0].lat));
+  const [lon, setLon] = useState(() => String(saved?.chart.input.lon ?? CITIES[0].lon));
+  const [chart, setChart] = useState<AstroChart | null>(() => saved?.chart ?? null);
+  const [lastInput, setLastInput] = useState<AstroInput | null>(() =>
+    saved ? (saved.input as unknown as AstroInput) : null,
+  );
   const [needInput, setNeedInput] = useState<IntakeNeedInput | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -85,6 +86,8 @@ export function AstroPanel({ onChart, onAsk }: { onChart: (chart: AstroChart) =>
       setLat(String(next.input.lat));
       setLon(String(next.input.lon));
       if (result.warnings.length > 0) setWarning(result.warnings.join(" "));
+      // 存进会话：页签/页面切回来这张盘还在，出生信息与经纬度一并回填。
+      savePanel("astro", next, result.params);
     } catch (err) {
       setError(err instanceof ApiError ? err.message : "排盘失败了，请检查出生信息");
     } finally {
@@ -239,22 +242,6 @@ export function AstroPanel({ onChart, onAsk }: { onChart: (chart: AstroChart) =>
 
                 <div className="balance">
                   <div className="balance__row">
-                    <span className="balance__label">元素</span>
-                    {ELEMENTS.map((name) => (
-                      <span className="balance__cell" key={name}>
-                        <span className="balance__bar">
-                          <span
-                            className="balance__fill"
-                            style={{
-                              width: `${((chart.elements[name] ?? 0) / chart.planets.length) * 100}%`,
-                            }}
-                          />
-                        </span>
-                        {name} {chart.elements[name] ?? 0}
-                      </span>
-                    ))}
-                  </div>
-                  <div className="balance__row">
                     <span className="balance__label">三分类</span>
                     {MODALITIES.map((name) => (
                       <span className="balance__cell" key={name}>
@@ -289,10 +276,20 @@ export function AstroPanel({ onChart, onAsk }: { onChart: (chart: AstroChart) =>
                 )}
               </aside>
             </div>
+
+            {/* 四元素只画一次雷达；上面的 .balance 只留三分类，避免同一组数看两遍。 */}
+            <ChartRadar
+              title="元素能量"
+              max={chart.planets.length}
+              points={ELEMENTS.map((name) => ({
+                name,
+                value: chart.elements[name] ?? 0,
+              }))}
+            />
           </div>
 
           {params && (
-            <ReadingBox kind="astro" resetKey={chart.text} onAsk={onAsk} />
+            <ReadingBox kind="astro" onAsk={onAsk} />
           )}
         </>
       )}

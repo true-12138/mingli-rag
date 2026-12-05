@@ -5,6 +5,7 @@ import type { Conversation } from "../api";
 import { formatWhen } from "../format";
 
 export type View =
+  | "home"
   | "chart"
   | "physiognomy"
   | "memory"
@@ -27,6 +28,7 @@ interface Props {
 // 侧栏的会话列表因此一直显示，切页签也能接着上一轮问。
 // 星盘并进命盘页当页签，侧栏不再单列。
 const NAV: { key: View; label: string }[] = [
+  { key: "home", label: "对话" },
   { key: "chart", label: "命盘" },
   { key: "physiognomy", label: "相术" },
   { key: "memory", label: "记忆" },

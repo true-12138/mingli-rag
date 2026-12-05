@@ -1,5 +1,6 @@
 // 八字：表单 → 四柱盘 → 可选的模型解读。
 // 排盘本身不调模型，点「排盘」会立刻出结果；解读才需要等模型。
+// 出盘后表单收起，盘面按「天干 / 地支 / 十神 / 藏干」逐行排，和原型一致。
 import { useState } from "react";
 
 import {
@@ -10,26 +11,35 @@ import {
   type IntakeNeedInput,
 } from "../../api";
 import { Questionnaire } from "./Questionnaire";
+import { ChartRadar } from "./ChartRadar";
 import { ReadingBox } from "./ReadingBox";
-import { splitDate, splitTime } from "./datetime";
+import { CITIES } from "./cities";
+import { joinDate, joinTime, splitDate, splitTime } from "./datetime";
+import { readPanel, savePanel } from "./session";
 
 const PILLARS = ["年柱", "月柱", "日柱", "时柱"];
-const WUXING = [
-  { name: "木", cls: "mu" },
-  { name: "火", cls: "huo" },
-  { name: "土", cls: "tu" },
-  { name: "金", cls: "jin" },
-  { name: "水", cls: "shui" },
-];
+const WUXING = ["木", "火", "土", "金", "水"];
 
 export function BaziPanel({ onChart, onAsk }: { onChart: (chart: BaziChart) => void; onAsk?: AskFn }) {
-  const [date, setDate] = useState("");
-  const [time, setTime] = useState("12:00");
-  const [gender, setGender] = useState<"male" | "female">("male");
-  const [chart, setChart] = useState<BaziChart | null>(null);
+  // 进页面先看会话存档：切到别的页签/页面再回来，盘和填过的出生信息都还在；
+  // 关掉浏览器标签页才清空。存档里的 input 是排盘时后端补全过的那一份。
+  const [saved] = useState(() => readPanel<BaziChart>("bazi"));
+  const savedInput = saved?.chart.input;
+  const [date, setDate] = useState(() =>
+    savedInput ? joinDate(savedInput.year, savedInput.month, savedInput.day) : "",
+  );
+  const [time, setTime] = useState(() =>
+    savedInput ? joinTime(savedInput.hour, savedInput.minute) : "12:00",
+  );
+  // 默认不详：宁可按钟表时排并说明，也不把「不知道」悄悄当成北京去校正。
+  const [city, setCity] = useState(() => savedInput?.city ?? "");
+  const [gender, setGender] = useState<"male" | "female">(() => savedInput?.gender ?? "male");
+  const [chart, setChart] = useState<BaziChart | null>(() => saved?.chart ?? null);
   const [needInput, setNeedInput] = useState<IntakeNeedInput | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // 出盘后收起表单；点「改出生信息」再展开。盘还留在下面，改完直接换。
+  const [editing, setEditing] = useState(() => !saved);
 
   // 把已知信息交给后端检查：齐了直接出盘，不齐就渲染它要补的字段。
   const runIntake = async (params: Record<string, unknown>) => {
@@ -40,6 +50,7 @@ export function BaziPanel({ onChart, onAsk }: { onChart: (chart: BaziChart) => v
       if (result.status === "need_input") {
         setNeedInput(result);
         setChart(null);
+        setEditing(true);
         return;
       }
       const next = result.chart as BaziChart;
@@ -47,6 +58,7 @@ export function BaziPanel({ onChart, onAsk }: { onChart: (chart: BaziChart) => v
       // 盘一出来就挂到右侧对话上：追问不必再点「继续问」
       onChart(next);
       setNeedInput(null);
+      setEditing(false);
       // 补全的字段回填到表单，避免下面显示的信息和盘对不上
       const { year, month, day, hour, minute, gender: sex } = next.input;
       setDate(
@@ -54,6 +66,17 @@ export function BaziPanel({ onChart, onAsk }: { onChart: (chart: BaziChart) => v
       );
       setTime(`${String(hour).padStart(2, "0")}:${String(minute).padStart(2, "0")}`);
       setGender(sex);
+      setCity(next.input.city ?? "");
+      // 存进会话：页签/页面切回来这张盘还在，输入也一并回填。
+      savePanel("bazi", next, {
+        year: next.input.year,
+        month: next.input.month,
+        day: next.input.day,
+        hour: next.input.hour,
+        minute: next.input.minute,
+        gender: next.input.gender,
+        city: next.input.city,
+      });
     } catch (err) {
       setError(err instanceof ApiError ? err.message : "排盘失败了，请检查出生时间");
     } finally {
@@ -68,7 +91,17 @@ export function BaziPanel({ onChart, onAsk }: { onChart: (chart: BaziChart) => v
     const { hour, minute } = splitTime(time);
     const input: Record<string, unknown> = { hour, minute, gender };
     if (ymd) Object.assign(input, ymd);
+    // 只传城市名：经度由前后端各自的同一张表查，表单里不让用户填坐标。
+    if (city) input.city = city;
     void runIntake(input);
+  };
+
+  // 小屏上盘面和问答是上下两段：点底部的按钮把问答滚进来并聚焦输入框。
+  const askThisChart = () => {
+    document.querySelector(".chat-pane")?.scrollIntoView({ behavior: "smooth", block: "start" });
+    window.setTimeout(() => {
+      document.querySelector<HTMLTextAreaElement>(".composer textarea")?.focus();
+    }, 320);
   };
 
   const params: Record<string, unknown> | null = chart
@@ -79,52 +112,77 @@ export function BaziPanel({ onChart, onAsk }: { onChart: (chart: BaziChart) => v
         hour: chart.input.hour,
         minute: chart.input.minute,
         gender: chart.input.gender,
+        // 带上出生地，后续按同一组参数重排时盘面才和眼前这张一致。
+        city: chart.input.city,
+        lon: chart.input.lon,
+        tz: chart.input.tz,
       }
     : null;
 
   return (
     <>
-      <form className="f-form" onSubmit={submit}>
-        <label className="f-field">
-          <span className="f-label">出生日期</span>
-          <input
-            className="f-input"
-            type="date"
-            value={date}
-            min="1900-01-01"
-            max="2100-12-31"
-            onChange={(event) => setDate(event.target.value)}
-          />
-        </label>
-        <label className="f-field f-field--time">
-          <span className="f-label">出生时间</span>
-          <input
-            className="f-input"
-            type="time"
-            value={time}
-            onChange={(event) => setTime(event.target.value)}
-          />
-        </label>
-        <div className="f-field f-field--seg">
-          <span className="f-label">性别</span>
-          <div className="seg" role="group" aria-label="性别">
-            {(["male", "female"] as const).map((value) => (
-              <button
-                key={value}
-                type="button"
-                className={`seg__item${gender === value ? " seg__item--on" : ""}`}
-                onClick={() => setGender(value)}
+      {(!chart || editing) && (
+        <>
+          <form className="f-form" onSubmit={submit}>
+            <label className="f-field">
+              <span className="f-label">出生日期</span>
+              <input
+                className="f-input"
+                type="date"
+                value={date}
+                min="1900-01-01"
+                max="2100-12-31"
+                onChange={(event) => setDate(event.target.value)}
+              />
+            </label>
+            <label className="f-field f-field--time">
+              <span className="f-label">出生时间</span>
+              <input
+                className="f-input"
+                type="time"
+                value={time}
+                onChange={(event) => setTime(event.target.value)}
+              />
+            </label>
+            <label className="f-field f-field--city">
+              <span className="f-label">出生地</span>
+              <select
+                className="f-input"
+                value={city}
+                onChange={(event) => setCity(event.target.value)}
               >
-                {value === "male" ? "男" : "女"}
-              </button>
-            ))}
-          </div>
-        </div>
-        <button className="btn btn--solid f-submit" type="submit" disabled={busy}>
-          {busy ? "排盘中…" : "排盘"}
-        </button>
-      </form>
-      <p className="f-hint">公历，按北京时间排；时辰不确定填 12:00。</p>
+                <option value="">不详</option>
+                {CITIES.map((item) => (
+                  <option key={item.name} value={item.name}>
+                    {item.name}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <div className="f-field f-field--seg">
+              <span className="f-label">性别</span>
+              <div className="seg" role="group" aria-label="性别">
+                {(["male", "female"] as const).map((value) => (
+                  <button
+                    key={value}
+                    type="button"
+                    className={`seg__item${gender === value ? " seg__item--on" : ""}`}
+                    onClick={() => setGender(value)}
+                  >
+                    {value === "male" ? "男" : "女"}
+                  </button>
+                ))}
+              </div>
+            </div>
+            <button className="btn btn--solid f-submit" type="submit" disabled={busy}>
+              {busy ? "排盘中…" : "排盘"}
+            </button>
+          </form>
+          <p className="f-hint">
+            公历，按出生地钟表时填；选了出生地会先换成真太阳时再定时辰。时辰不确定填 12:00。
+          </p>
+        </>
+      )}
 
       {error && (
         <p className="note note--error" role="alert">
@@ -143,70 +201,89 @@ export function BaziPanel({ onChart, onAsk }: { onChart: (chart: BaziChart) => v
 
       {chart && (
         <>
-          <div className="chart-card">
-            <header className="chart-head">
-              <span className="chart-kicker">八字 · 四柱</span>
-              <p className="chart-head__line">
-                公历 {chart.input.solar}
-                <span className="chart-head__dot">·</span>
-                {chart.input.lunar}
-                <span className="chart-head__dot">·</span>
-                {chart.input.gender === "male" ? "男" : "女"}
-                <span className="chart-head__dot">·</span>
-                属{chart.shengxiao}
-              </p>
+          <section className="pan" aria-label="八字盘面">
+            <header className="pan-person">
+              <div>
+                <b>
+                  {chart.input.gender === "male" ? "乾造" : "坤造"} · 属{chart.shengxiao}
+                </b>
+                <p>
+                  公历 {chart.input.solar}
+                  <span className="pan-person__dot">·</span>
+                  {chart.input.lunar}
+                </p>
+                {chart.solar_time?.applied && (
+                  <p className="pan-person__solar">
+                    真太阳时 {chart.solar_time.true_solar?.slice(11)}（
+                    {chart.solar_time.city ?? "出生地"} 东经{" "}
+                    {chart.solar_time.lon?.toFixed(2)}°，合计{" "}
+                    {chart.solar_time.offset_minutes >= 0 ? "+" : "−"}
+                    {Math.abs(chart.solar_time.offset_minutes).toFixed(0)} 分）
+                  </p>
+                )}
+              </div>
+              <button type="button" className="pan-edit" onClick={() => setEditing(true)}>
+                改出生信息
+              </button>
             </header>
 
-            <div className="pillars">
-              {PILLARS.map((name) => {
-                const ganzhi = chart.sizhu[name] ?? "";
-                const self = name === "日柱";
-                return (
-                  <div className={`pillar${self ? " pillar--self" : ""}`} key={name}>
-                    <span className="pillar__label">{name}</span>
-                    <span className="pillar__chars">
-                      <span>{ganzhi[0] ?? "—"}</span>
-                      <span>{ganzhi[1] ?? "—"}</span>
-                    </span>
-                    <span className="pillar__shishen">
-                      {chart.shishen_gan[name] || "—"}
-                    </span>
-                    <span className="pillar__cang">
-                      藏 {(chart.canggan[name] ?? []).join("、") || "—"}
-                    </span>
-                    <span className="pillar__nayin">{chart.nayin[name]}</span>
-                  </div>
-                );
-              })}
+            <div className="pan-grid" role="table" aria-label="四柱排盘">
+              <div className="pan-grid__lab" />
+              {PILLARS.map((name) => (
+                <div className="pan-grid__th" key={name}>
+                  {name}
+                </div>
+              ))}
+
+              <div className="pan-grid__lab">天干</div>
+              {PILLARS.map((name) => (
+                <div
+                  className={`pan-grid__gz${name === "日柱" ? " pan-grid__gz--day" : ""}`}
+                  key={`g-${name}`}
+                >
+                  {chart.sizhu[name]?.[0] ?? "—"}
+                </div>
+              ))}
+
+              <div className="pan-grid__lab">地支</div>
+              {PILLARS.map((name) => (
+                <div
+                  className={`pan-grid__gz${name === "日柱" ? " pan-grid__gz--day" : ""}`}
+                  key={`z-${name}`}
+                >
+                  {chart.sizhu[name]?.[1] ?? "—"}
+                </div>
+              ))}
+
+              <div className="pan-grid__lab">十神</div>
+              {PILLARS.map((name) => (
+                <div className="pan-grid__ss" key={`s-${name}`}>
+                  {chart.shishen_gan[name] || (name === "日柱" ? "日主" : "—")}
+                </div>
+              ))}
+
+              <div className="pan-grid__lab">藏干</div>
+              {PILLARS.map((name) => (
+                <div className="pan-grid__cg" key={`c-${name}`}>
+                  {(chart.canggan[name] ?? []).join(" · ") || "—"}
+                </div>
+              ))}
             </div>
 
-            <div className="wuxing">
-              <div className="wuxing__bars">
-                {WUXING.map(({ name, cls }) => {
-                  const count = chart.wuxing[name] ?? 0;
-                  return (
-                    <div className={`wx wx--${cls}`} key={name}>
-                      <span className={`wx__count${count === 0 ? " wx__count--zero" : ""}`}>
-                        {count}
-                      </span>
-                      <div className="wx__track">
-                        <span
-                          className="wx__fill"
-                          style={{ height: `${(count / 8) * 100}%` }}
-                        />
-                      </div>
-                      <span className="wx__name">{name}</span>
-                    </div>
-                  );
-                })}
-              </div>
-              <p className="wuxing__note">
-                {chart.wuxing_missing.length > 0
-                  ? `八个字里缺：${chart.wuxing_missing.join("、")}`
-                  : "八个字五行俱全"}
-                <span>（只数天干地支，不数藏干）</span>
-              </p>
-            </div>
+            {/* 五行只画一次雷达：右侧列表给出具体数字，不再另排一组柱子。 */}
+            <ChartRadar
+              title="五行能量"
+              max={8}
+              points={WUXING.map((name) => ({
+                name,
+                value: chart.wuxing[name] ?? 0,
+              }))}
+              note={
+                chart.wuxing_missing.length > 0
+                  ? `八个字里缺：${chart.wuxing_missing.join("、")}（只数天干地支，不数藏干）`
+                  : "八个字五行俱全（只数天干地支，不数藏干）"
+              }
+            />
 
             <div className="dayun">
               <span className="dayun__label">
@@ -264,15 +341,13 @@ export function BaziPanel({ onChart, onAsk }: { onChart: (chart: BaziChart) => v
                 </div>
               </dl>
             </details>
-          </div>
+          </section>
 
-          {params && (
-            <ReadingBox
-              kind="bazi"
-              resetKey={chart.input.solar + chart.input.gender}
-              onAsk={onAsk}
-            />
-          )}
+          <button type="button" className="pan-ask" onClick={askThisChart}>
+            就这一盘提问
+          </button>
+
+          {params && <ReadingBox kind="bazi" onAsk={onAsk} />}
         </>
       )}
     </>

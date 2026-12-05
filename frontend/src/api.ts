@@ -5,6 +5,10 @@
 
 export type Mode = "rag" | "agent" | "multi";
 
+// 回答通道：古籍检索 / 日常对话 / 今日运势 / 医疗投资法律的边界回答。
+// 老版本后端不返回这一项，前端按「古籍问答」处理。
+export type LaneKind = "template" | "chat" | "daily" | "rag" | "boundary";
+
 const BASE = (import.meta.env.VITE_API_BASE as string | undefined) ?? "/api";
 const ANON_KEY = "mingli.anon-id";
 
@@ -35,7 +39,10 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
     "X-Anonymous-Id": anonymousId(),
     ...(init.headers as Record<string, string> | undefined),
   };
-  if (init.body) headers["Content-Type"] = "application/json";
+  // FormData 的 boundary 由浏览器自己写，手填 JSON 头反而会让后端解析失败。
+  if (init.body && !(init.body instanceof FormData)) {
+    headers["Content-Type"] = "application/json";
+  }
 
   const resp = await fetch(`${BASE}${path}`, { ...init, headers });
   if (!resp.ok) {
@@ -273,6 +280,21 @@ export interface BaziChart {
     day: number;
     hour: number;
     minute: number;
+    city: string | null;
+    lon: number | null;
+    tz: number | null;
+  };
+  // 出生地→真太阳时的换算明细；没给出生地时 applied=false，其余字段为 0/null。
+  solar_time?: {
+    applied: boolean;
+    city: string | null;
+    lon: number | null;
+    tz: number | null;
+    clock: string;
+    true_solar: string | null;
+    offset_minutes: number;
+    longitude_minutes: number;
+    equation_of_time: number;
   };
   sizhu: Record<string, string>;
   rizhu: string;
@@ -391,6 +413,146 @@ export interface FortuneReading {
   invalid_citations?: number[];
   retrieved_chunk_ids?: number[];
   retrieval_query?: string;
+}
+
+// ---------- 对话式测算 ----------
+//
+// 表单不再出现：一轮对话由后端槽位机驱动，前端只负责把用户的话、
+// 点选和照片识别结果送进去，再把追问、出处和结果摆回对话里。
+
+export type ReadingIntent = "daily" | "relation" | "wealth" | "chart" | "face" | "palm";
+export type ReadingSystem = "bazi" | "astro" | "name";
+export type ReadingRelation = "love" | "friendship";
+export type ReadingPerson = "a" | "b";
+export type ReadingStatus =
+  | "need_intent"
+  | "need_image"
+  | "choose_relation"
+  | "choose_system"
+  | "need_input"
+  | "ready"
+  // 记忆类问题（「你忘了我吗」）按日常对话直答，不再重复问口径。
+  | "chat"
+  | "error";
+
+export interface ReadingOption {
+  value: string;
+  label: string;
+  desc?: string;
+}
+
+// 槽位只带用户亲口给过的信息；不知道就留空，前端不替用户补。
+export interface ReadingSlot {
+  year?: number;
+  month?: number;
+  day?: number;
+  hour?: number;
+  minute?: number;
+  hour_known?: boolean;
+  gender?: "male" | "female";
+  city?: string;
+  city_known?: boolean;
+  surname?: string;
+  given?: string;
+  full?: string;
+}
+
+export type ReadingSlots = Record<string, ReadingSlot>;
+
+/** 只把识别出的特征词送回测算，照片本身不进这个接口。 */
+export interface VisionPayload {
+  features: Record<string, string>;
+  notes?: string[];
+}
+
+/** `/v1/vision/analyze` 的结果：本地小模型提取的几何特征，不含吉凶判断。 */
+export interface VisionAnalysis {
+  ok: boolean;
+  subject: "face" | "palm";
+  label: string;
+  features: Record<string, string>;
+  confidence: Record<string, number>;
+  notes: string[];
+  quality: Record<string, unknown>;
+  privacy: string;
+}
+
+export interface ReadingHistoryTurn {
+  role: "user" | "assistant";
+  content: string;
+}
+
+export interface ReadingStepRequest {
+  message?: string;
+  intent?: ReadingIntent;
+  system?: ReadingSystem;
+  relation?: ReadingRelation;
+  slots?: ReadingSlots;
+  person?: ReadingPerson;
+  vision?: VisionPayload;
+  question?: string;
+  /** 最近几轮对话；只用于理解追问，不是古籍证据。 */
+  history?: ReadingHistoryTurn[];
+}
+
+export interface ReadingSection {
+  title: string;
+  content: string;
+}
+
+export interface ReadingStepResponse {
+  status: ReadingStatus;
+  intent?: ReadingIntent;
+  system?: ReadingSystem;
+  relation?: ReadingRelation;
+  person?: ReadingPerson;
+  slots?: ReadingSlots;
+  field?: string;
+  message: string;
+  options?: ReadingOption[];
+  quick_replies?: string[];
+  upload?: "face" | "palm";
+  warnings?: string[];
+  question?: string;
+  answer?: string;
+  reading?: {
+    summary: string;
+    sections: ReadingSection[];
+    basis: string;
+    disclaimer: string;
+  };
+  citations_chunk_ids?: number[];
+  citation_map?: CitationRef[];
+  invalid_citations?: number[];
+  retrieved_chunk_ids?: number[];
+  chart_digest?: string;
+  followups?: string[];
+}
+
+export function stepReading(req: ReadingStepRequest): Promise<ReadingStepResponse> {
+  return request<ReadingStepResponse>("/v1/reading/step", {
+    method: "POST",
+    body: JSON.stringify(req),
+  });
+}
+
+/**
+ * 上传一张脸/手照片做特征识别。
+ *
+ * 照片只发给本项目的后端，在内存里解码，识别完即丢；这里不做任何
+ * 本地留存，也不把图片转成 base64 塞进测算请求。
+ */
+export async function analyzeVision(
+  file: File,
+  subject: "face" | "palm",
+): Promise<VisionAnalysis> {
+  const form = new FormData();
+  form.append("file", file);
+  form.append("subject", subject);
+  return request<VisionAnalysis>("/v1/vision/analyze", {
+    method: "POST",
+    body: form,
+  });
 }
 
 export function listMemories(): Promise<Memory[]> {
@@ -682,6 +844,41 @@ export interface StageEvent {
   detail: Record<string, unknown>;
 }
 
+/** 意图识别结果；目前只用于排障与后续分流，不直接渲染。 */
+export interface IntentInfo {
+  name: string;
+  confidence: number;
+  signals: string[];
+  by_model: boolean;
+}
+
+/** 盘面能量雷达数据。八字是五行，星盘是四元素；其他盘种没有。 */
+export interface RadarInfo {
+  title: string;
+  max: number;
+  points: { name: string; value: number }[];
+}
+
+/** shadow 阶段：计划路径/档位与实际路径/档位的对比。 */
+export interface RouterPlanInfo {
+  path: string;
+  tier: string;
+  reason: string;
+  signals: string[];
+  intent: IntentInfo;
+  requested_mode: Mode;
+  requested_tier: "auto" | "small" | "large";
+  stage: "off" | "shadow" | "on";
+  compare?: {
+    actual_path: string;
+    actual_tier: string | null;
+    path_match: boolean | null;
+    tier_match: boolean | null;
+    mode_forced: boolean;
+    tier_forced: boolean;
+  };
+}
+
 export interface DonePayload extends Record<string, unknown> {
   answer: string;
   can_answer: boolean | null;
@@ -701,6 +898,18 @@ export interface DonePayload extends Record<string, unknown> {
   followups?: Followup[];
   /** 整盘解读时带回的一行摘要（不含出生信息），后续落库只存它。 */
   chart_digest?: string | null;
+  /** 意图识别结果；老版本后端没有这一项。 */
+  intent?: IntentInfo | null;
+  /** Router 计划与实际路由的对比；shadow 阶段只用于对账。 */
+  router_plan?: RouterPlanInfo | null;
+  /** 盘面能量雷达数据；没有盘或盘种不适用时没有这一项。 */
+  radar?: RadarInfo | null;
+  /** 这一轮由哪条通道作答；老版本后端没有这一项。 */
+  lane?: LaneKind | null;
+  /** 通道判断的理由，只做 title，不占版面。 */
+  lane_reason?: string | null;
+  /** 古籍是否覆盖了这个问题；未覆盖时正文已带明确提示。 */
+  covered?: boolean | null;
 }
 
 export interface StreamHandlers {

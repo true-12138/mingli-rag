@@ -4,6 +4,7 @@ import { useState } from "react";
 
 import { ApiError, drawName, type AskFn, type NameChart, type NameGrid } from "../../api";
 import { ReadingBox } from "./ReadingBox";
+import { readPanel, savePanel } from "./session";
 
 const GRIDS: { key: keyof NameChart["wuge"]; label: string }[] = [
   { key: "tian", label: "天格" },
@@ -24,9 +25,11 @@ function levelClass(level: string): string {
 }
 
 export function NamePanel({ onChart, onAsk }: { onChart: (chart: NameChart) => void; onAsk?: AskFn }) {
-  const [surname, setSurname] = useState("");
-  const [given, setGiven] = useState("");
-  const [chart, setChart] = useState<NameChart | null>(null);
+  // 会话存档：切走再回来，算过的名字和五格盘还在。
+  const [saved] = useState(() => readPanel<NameChart>("name"));
+  const [surname, setSurname] = useState(() => saved?.chart.surname ?? "");
+  const [given, setGiven] = useState(() => saved?.chart.given ?? "");
+  const [chart, setChart] = useState<NameChart | null>(() => saved?.chart ?? null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -48,6 +51,8 @@ export function NamePanel({ onChart, onAsk }: { onChart: (chart: NameChart) => v
       setGiven(next.given);
       // 盘一出来就挂到右侧对话上：可以就这个名字继续问
       onChart(next);
+      // 存进会话：切走再回来这张名字盘还在。
+      savePanel("name", next, { surname: next.surname, given: next.given });
     } catch (err) {
       setChart(null);
       setError(err instanceof ApiError ? err.message : "测算失败了，请再试一次");
@@ -201,7 +206,7 @@ export function NamePanel({ onChart, onAsk }: { onChart: (chart: NameChart) => v
             </details>
           </div>
 
-          <ReadingBox kind="name" resetKey={chart.full} onAsk={onAsk} />
+          <ReadingBox kind="name" onAsk={onAsk} />
         </>
       )}
     </>

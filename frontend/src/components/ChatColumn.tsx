@@ -35,7 +35,7 @@ export function ChatColumn({ chat, mode, onModeChange, onNew, suggestions }: Pro
     chat.conversations.find((conv) => conv.id === chat.activeId)?.title ??
     (chat.chart ? "问这张盘" : "问盘");
 
-  // 挂上盘之后，示例问题换成从这张盘推出来的（日主、月柱十神、自述特征）。
+  // 挂上盘之后，示例问题换成从这张盘推出来的（日主、月柱十神、识别特征）。
   const emptySuggestions = chartSuggestions(chat.chart) ?? suggestions;
 
   const onScroll = useCallback(() => {

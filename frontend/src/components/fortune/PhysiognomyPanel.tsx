@@ -1,60 +1,23 @@
-// 相术：面相 / 手相共用一套「特征卡 → 追问」流程。
+// 相术：上传一张脸/手照片，后端在内存里跑识别小模型提取特征，
+// 识别结果直接挂到右侧问答栏，不再让用户对着下拉框自己选五官。
 //
-// 这里不做识图：照片只在本机预览，用来对照着选特征，不上传、不分析。
-// 古籍问答只据用户自己确认过的特征检索，所以 prompt 里写的是「用户自述」。
+// 识别不出来的项（耳形、发际、痣的位置）不硬猜；用户可以在「补充」里写清楚。
+// 照片只用于这一次识别：不落盘、不进测算式，识别完就只剩内存里的预览。
 import { useEffect, useRef, useState } from "react";
 
-import type { PhysiognomyChart } from "../../api";
+import "../../physiognomy.css";
+import {
+  analyzeVision,
+  ApiError,
+  type PhysiognomyChart,
+  type VisionAnalysis,
+} from "../../api";
+import { CameraIcon } from "../icons";
+import { ComplianceNote } from "../ComplianceNote";
+import { clearPanel, readPanel, savePanel } from "./session";
 
 type Subject = "face" | "palm";
-
-// 选项只用这批相书里真出现过的说法，选了才有原文可引。
-// 例如「鹅蛋脸」「蒜头鼻」「方掌」在现代相术书里常见，但这 10 部古籍一次都没写过，
-// 留着只会让检索返回「片段中没有」，所以按语料改写成 面圆 / 鼻大 / 掌方 这类原词。
-const FIELDS: Record<Subject, { key: string; options: string[] }[]> = {
-  face: [
-    { key: "脸型", options: ["面圆", "面方", "面长", "面尖", "面瘦", "面肥"] },
-    { key: "眉形", options: ["眉浓", "眉疏", "眉秀", "眉短", "眉低", "眉竖", "剑眉"] },
-    { key: "眼形", options: ["眼长", "眼圆", "眼秀", "眼露", "眼深", "眼恶", "三角眼", "凤眼"] },
-    { key: "鼻形", options: ["鼻大", "鼻小", "鼻高", "鼻低", "鹰嘴", "鼻如悬胆"] },
-    { key: "口形", options: ["口大", "口小", "口阔", "口方", "唇红", "唇厚", "唇薄", "唇青"] },
-    { key: "耳", options: ["耳白", "耳大", "耳小", "耳厚", "耳薄", "耳反", "耳垂"] },
-  ],
-  // 手相按古籍自己的说法来：五形掌、掌形、掌厚薄、指形、掌纹、掌色。
-  // 依据：神相铁关刀「五形五局」「相掌秘诀」、柳庄相法「手为一身之苗」「手掌气色总论」、
-  // 神相全编「八取手足」，以及 11_相术 补录的《神相全编·卷八》掌纹专卷。
-  // 生命线/感情线/智慧线/事业线是现代叫法，这批相书检索不到，
-  // 选了只会得到「证据不足」，所以不放进选项。
-  palm: [
-    { key: "掌型", options: ["木形掌", "土形掌", "金形掌", "火形掌", "水形掌"] },
-    { key: "掌形", options: ["掌方", "掌圆", "掌长", "掌短", "掌大", "掌小"] },
-    { key: "厚薄", options: ["掌厚", "掌薄", "掌平"] },
-    { key: "指形", options: ["指长", "指短", "指圆", "指方", "指尖", "指节露"] },
-    { key: "掌纹", options: ["纹深", "纹浅", "纹乱", "直纹多", "横纹多"] },
-    // 有专名的掌纹只在《神相全编·卷八》里有断语，卷八已于 2026-11-22 入库。
-    // 只收吉纹与中性纹；棺材纹、断头纹这类凶纹不进选项，但用户可以在「补充」里自己写。
-    {
-      key: "掌纹名",
-      // 前四条是现代叫法 + 古籍原名：用户只认生命线/智慧线/感情线/事业线（开源项目
-      // timerzz/kanxiang 等也都这么叫），但这批相书里叫地纹/人纹/天纹/玉柱纹。
-      // 选项值把两套词都带上：检索时繁简与古今叫法都能命中原文。
-      // 三才纹定义在 9632（相三才）、诗句在 9616；川字纹在 9616；玉柱纹在 9615。
-      // 异体 / 繁体名也写进选项值：原文是「鴈陣紋」，字二元组 BM25 里「雁阵」与
-      // 「鴈陣」一个字都不重合——实测「雁阵纹」排 656 名，带上「鴈陣紋」后第 1 名
-      // （957 块相术组，2026-11-22）。其余带括号的名字同理，避免界面上看得懂、检索却落空。
-      options: [
-        "生命线（地纹）", "智慧线（人纹）", "感情线（天纹）", "事业线（玉柱纹）",
-        "金井纹", "玉阶纹（玉階紋）", "玉柱纹", "川字纹", "三才纹", "双鱼纹（雙魚紋）",
-        "雁阵纹（鴈陣紋）", "十字纹", "印纹", "学堂纹（學堂紋）", "车轮纹（車輪紋）",
-        "华盖纹（華蓋紋）",
-      ],
-    },
-    // 掌色用肉眼能说的词：红润 / 白 / 黄 / 紫 / 青 / 黑。
-    // 古籍原文是「掌中生黄」「掌中紫色」「掌白不润」「暗黑」，断语带吉凶，
-    // 放进选项会吓人；检索问句会带上「掌色」，落到同一批段落。
-    { key: "掌色", options: ["红润", "白", "黄", "紫", "青", "黑"] },
-  ],
-};
+type Phase = "idle" | "reading" | "error";
 
 const SUBJECT_NAME: Record<Subject, "面相" | "手相"> = {
   face: "面相",
@@ -62,14 +25,16 @@ const SUBJECT_NAME: Record<Subject, "面相" | "手相"> = {
 };
 
 const PHOTO_HINT: Record<Subject, string> = {
-  face: "正面、平视、光线均匀；照片只在本机预览，不上传。",
-  palm: "手掌摊平、自然光下拍清掌纹；照片只在本机预览，不上传。",
+  face: "正脸、平视、光线均匀，额头和下巴都要露出来。照片只用于本次识别，不保存、不发给第三方。",
+  palm: "手掌摊平、手指自然分开，从手腕到指尖完整入镜。照片只用于本次识别，不保存。",
 };
 
 const NOTE_HINT: Record<Subject, string> = {
-  face: "例如：右眉尾有疤、左颊有痣",
+  face: "例如：右眉尾有疤、左颊有痣、发际偏高、痣在左眼下",
   palm: "例如：无名指下有一道直纹、掌背有痣",
 };
+
+const MAX_IMAGE = 8 * 1024 * 1024;
 
 interface Props {
   subject: Subject;
@@ -78,17 +43,23 @@ interface Props {
 }
 
 export function PhysiognomyPanel({ subject, onChart, onClear }: Props) {
-  const fields = FIELDS[subject];
-  const [picked, setPicked] = useState<Record<string, string>>({});
-  const [note, setNote] = useState("");
+  // 特征存会话，切走再回来还在；照片不存，回来只显示上次的识别结果。
+  const [saved] = useState(() => readPanel<PhysiognomyChart>(subject)?.chart ?? null);
+  const [features, setFeatures] = useState<Record<string, string>>(() => saved?.features ?? {});
+  const [note, setNote] = useState(() => saved?.note ?? "");
   const [photo, setPhoto] = useState<string | null>(null);
+  const [analysis, setAnalysis] = useState<VisionAnalysis | null>(null);
+  const [phase, setPhase] = useState<Phase>("idle");
+  const [error, setError] = useState<string | null>(null);
   const fileRef = useRef<HTMLInputElement>(null);
+  const alive = useRef(true);
 
-  // 换面相/手相时清空旧特征，免得把「柳叶眉」挂到手相上
   useEffect(() => {
-    setPicked({});
-    setNote("");
-  }, [subject]);
+    alive.current = true;
+    return () => {
+      alive.current = false;
+    };
+  }, []);
 
   useEffect(
     () => () => {
@@ -97,39 +68,98 @@ export function PhysiognomyPanel({ subject, onChart, onClear }: Props) {
     [photo],
   );
 
-  const chosen = Object.entries(picked).filter(([, value]) => value);
-  const count = chosen.length;
+  const entries = Object.entries(features);
+  const count = entries.length;
 
-  // 选一项就挂一项：问答栏的盘面标签会实时跟着变，用户知道现在问的是哪张卡。
-  // 全清空（或换面相/手相）时把旧卡摘掉，否则下一问还带着上一张的脸。
+  // 识别到几项就挂几项：问答栏的盘面标签实时跟着变，用户知道现在问的是哪一组特征。
   useEffect(() => {
     if (count === 0) {
+      clearPanel(subject);
       onClear();
       return;
     }
-    onChart({
+    const next: PhysiognomyChart = {
       kind: "physiognomy",
       subject: SUBJECT_NAME[subject],
-      features: Object.fromEntries(chosen),
+      features,
       note: note.trim() || undefined,
-    });
-    // chosen/note 每次渲染都是新对象，这里只按内容变化触发
+    };
+    savePanel(subject, next, {});
+    onChart(next);
+    // features/note 每次渲染都是新对象，只按内容变化触发
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [JSON.stringify(chosen), note, subject]);
+  }, [JSON.stringify(features), note, subject]);
 
-  const pickPhoto = (file: File | null) => {
+  const showPhoto = (file: File) => {
     if (photo) URL.revokeObjectURL(photo);
-    setPhoto(file ? URL.createObjectURL(file) : null);
+    setPhoto(URL.createObjectURL(file));
   };
+
+  const run = async (file: File) => {
+    showPhoto(file);
+    setPhase("reading");
+    setError(null);
+    setAnalysis(null);
+    // 新照片开始识别时先撤掉旧结果，避免「新脸配旧特征」。
+    setFeatures({});
+    try {
+      const result = await analyzeVision(file, subject);
+      if (!alive.current) return;
+      setAnalysis(result);
+      setFeatures(result.features ?? {});
+      setPhase("idle");
+    } catch (err) {
+      if (!alive.current) return;
+      setPhase("error");
+      setError(explainVisionError(err));
+    }
+  };
+
+  const onFile = (event: React.ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0];
+    event.target.value = "";
+    if (!file) return;
+    if (!file.type.startsWith("image/")) {
+      setPhase("error");
+      setError("这个文件不是图片，传 JPG 或 PNG。");
+      return;
+    }
+    if (file.size > MAX_IMAGE) {
+      setPhase("error");
+      setError("照片超过 8MB，压缩一下再传。");
+      return;
+    }
+    void run(file);
+  };
+
+  const clear = () => {
+    if (photo) URL.revokeObjectURL(photo);
+    setPhoto(null);
+    setAnalysis(null);
+    setFeatures({});
+    setError(null);
+    setPhase("idle");
+    if (fileRef.current) fileRef.current.value = "";
+  };
+
+  const buttonLabel =
+    phase === "reading"
+      ? "正在识别…"
+      : photo || count > 0
+        ? "换一张照片"
+        : subject === "face"
+          ? "拍照或选一张正脸照"
+          : "拍照或选一张手掌照";
 
   return (
     <>
       <div className="ph-photo">
         {photo ? (
-          <img className="ph-photo__img" src={photo} alt={`${SUBJECT_NAME[subject]}参考照片`} />
+          <img className="ph-photo__img" src={photo} alt={`${SUBJECT_NAME[subject]}识别照片`} />
         ) : (
           <div className="ph-photo__empty" aria-hidden="true">
-            对照照片选特征
+            <CameraIcon />
+            <span>照片只做识别</span>
           </div>
         )}
         <div className="ph-photo__side">
@@ -138,55 +168,72 @@ export function PhysiognomyPanel({ subject, onChart, onClear }: Props) {
             className="ph-photo__input"
             type="file"
             accept="image/*"
-            onChange={(event) => pickPhoto(event.target.files?.[0] ?? null)}
+            onChange={onFile}
           />
           <button
             type="button"
-            className="btn"
+            className="btn ph-photo__btn"
             onClick={() => fileRef.current?.click()}
+            disabled={phase === "reading"}
           >
-            {photo ? "换一张" : "选一张照片"}
+            <CameraIcon />
+            {buttonLabel}
           </button>
-          {photo && (
-            <button
-              type="button"
-              className="ph-photo__remove"
-              onClick={() => {
-                pickPhoto(null);
-                if (fileRef.current) fileRef.current.value = "";
-              }}
-            >
-              移除照片
+          {photo && phase !== "reading" && (
+            <button type="button" className="ph-photo__remove" onClick={clear}>
+              移除照片和结果
             </button>
           )}
+          <p className="ph-photo__note">
+            照片在内存里识别，识别完即丢；不保存，也不上传第三方。
+          </p>
         </div>
       </div>
+
+      {phase === "reading" && (
+        <p className="ph-status" role="status">
+          正在识别{subject === "face" ? "脸型、眉眼、鼻口" : "掌形、掌纹"}…
+        </p>
+      )}
+      {phase === "error" && error && (
+        <p className="ph-status ph-status--bad" role="alert">
+          {error}
+        </p>
+      )}
+
+      {count > 0 && (
+        <section className="ph-read" aria-label="自动识别的特征">
+          <div className="ph-read__head">
+            <span className="ph-read__title">识别到的特征</span>
+            <span className="ph-read__from">
+              {analysis ? `${analysis.label} · 自动提取` : "上次的结果"}
+            </span>
+          </div>
+          <dl className="ph-read__list">
+            {entries.map(([key, value]) => (
+              <div key={key}>
+                <dt>{key}</dt>
+                <dd>{value}</dd>
+              </div>
+            ))}
+          </dl>
+          {analysis && analysis.notes.length > 0 && (
+            <ul className="ph-read__notes">
+              {analysis.notes.map((item) => (
+                <li key={item}>{item}</li>
+              ))}
+            </ul>
+          )}
+          <p className="ph-read__privacy">
+            {analysis?.privacy || "识别结果只存在本次会话里，照片没有保存。"}
+          </p>
+        </section>
+      )}
+
       <p className="f-hint">{PHOTO_HINT[subject]}</p>
 
-      <div className="ph-form">
-        {fields.map((field) => (
-          <label className="f-field" key={field.key}>
-            <span className="f-label">{field.key}</span>
-            <select
-              className="f-input"
-              value={picked[field.key] ?? ""}
-              onChange={(event) =>
-                setPicked((prev) => ({ ...prev, [field.key]: event.target.value }))
-              }
-            >
-              <option value="">不确定</option>
-              {field.options.map((option) => (
-                <option key={option} value={option}>
-                  {option}
-                </option>
-              ))}
-            </select>
-          </label>
-        ))}
-      </div>
-
       <label className="f-field f-field--note">
-        <span className="f-label">补充</span>
+        <span className="f-label">补充（识别不到的部位）</span>
         <input
           className="f-input"
           type="text"
@@ -198,12 +245,22 @@ export function PhysiognomyPanel({ subject, onChart, onClear }: Props) {
       </label>
 
       <p className="ph-status" role="status">
-        {count === 0
-          ? "先选两三处特征，右边就能按古籍查。"
-          : count < 3
-            ? `已选 ${count} 项。再多选两项，检索到的段落会更贴。`
-            : `已选 ${count} 项，已在右侧问答栏。`}
+        {phase === "reading"
+          ? "几秒就好。"
+          : count === 0
+            ? "传一张照片，识别结果会自动出现在这里，并同步到问答栏。"
+            : `已识别 ${count} 项，已在问答栏。缺的项（耳、发际、痣）可以在「补充」里写。`}
       </p>
+      {count > 0 && <ComplianceNote />}
     </>
   );
+}
+
+function explainVisionError(err: unknown): string {
+  if (err instanceof ApiError) {
+    if (err.status === 400) return err.message;
+    if (err.status === 503) return "识别模型还没装好，稍后再试。";
+    return `识别失败：${err.message}`;
+  }
+  return "照片没能识别。换一张光线均匀、主体完整的照片再试。";
 }

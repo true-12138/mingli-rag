@@ -7,8 +7,9 @@ import { AstroPanel } from "../components/fortune/AstroPanel";
 import { BaziPanel } from "../components/fortune/BaziPanel";
 import { NamePanel } from "../components/fortune/NamePanel";
 import { TarotPanel } from "../components/fortune/TarotPanel";
+import { readPanel, readStoredTab, saveStoredTab } from "../components/fortune/session";
 import { MenuIcon } from "../components/icons";
-import type { Mode } from "../api";
+import type { FortuneChart, Mode } from "../api";
 import type { useChat } from "../useChat";
 
 const TABS = [
@@ -20,11 +21,13 @@ const TABS = [
 
 type TabKey = (typeof TABS)[number]["key"];
 
-// 旧的 #/astro、#/name 链接直接落到对应页签，老书签不作废。
+// 旧的 #/astro、#/name 链接直接落到对应页签，老书签不作废；
+// 其余情况落回会话里上次看的页签——看着星盘去相术页转一圈再回来，
+// 落回默认第一屏会让人以为刚才那张盘没了。
 function readTab(): TabKey {
   const hash = window.location.hash.replace(/^#\/?/, "");
   if (hash === "astro" || hash === "name") return hash;
-  return "bazi";
+  return readStoredTab("chart", TABS.map((item) => item.key)) ?? "bazi";
 }
 
 interface Props {
@@ -44,11 +47,19 @@ export function ChartPage({ chat, mode, onModeChange, onOpenDrawer }: Props) {
     return () => window.removeEventListener("hashchange", onHash);
   }, []);
 
-  // 换页签就摘掉上一张盘：八字的日主不能被带到星盘检索里去
-  const clearChart = chat.clearChart;
+  // 记住看的是哪个页签：切到别的页面再回来，落在同一屏。
   useEffect(() => {
-    clearChart();
-  }, [tab, clearChart]);
+    saveStoredTab("chart", tab);
+  }, [tab]);
+
+  // 换页签时把问答栏换成当前页签自己的盘：八字日主不能被带到星盘检索里去，
+  // 但切回来时这个页签原来的盘要还在（会话里存着），不用重排。
+  const { attachChart, clearChart } = chat;
+  useEffect(() => {
+    const saved = readPanel<FortuneChart>(tab);
+    if (saved) attachChart(saved.chart);
+    else clearChart();
+  }, [tab, attachChart, clearChart]);
 
   const pickTab = (key: TabKey) => {
     setTab(key);

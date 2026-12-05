@@ -18,6 +18,7 @@ import {
   type DonePayload,
   type Followup,
   type FortuneChart,
+  type LaneKind,
   type Mode,
   type PendingAction,
   type RouteInfo,
@@ -47,6 +48,11 @@ export interface Turn {
   llmCalls: number | null;
   // 这一轮走的小/大模型。老对话没有记录，保持 null，不显示徽标。
   route: RouteInfo | null;
+  // 这一轮由哪条通道作答（古籍/日常/今日运势/边界）。新回答才有，历史回放为 null。
+  lane: LaneKind | null;
+  laneReason: string | null;
+  // 古籍是否覆盖了问题；false 时正文已经明确说明「古籍里没有直接依据」。
+  covered: boolean | null;
   // 这一轮是普通问答还是整盘解读；老对话没有记录，按问答渲染。
   task: "ask" | "read";
   // 回答后的模板追问。只在服务端当场返回；从历史重建的对话没有（不重算）。
@@ -72,6 +78,9 @@ function emptyTurn(key: string, question: string, mode: Mode, task: "ask" | "rea
     elapsedMs: null,
     llmCalls: null,
     route: null,
+    lane: null,
+    laneReason: null,
+    covered: null,
     task,
     followups: [],
   };
@@ -104,6 +113,9 @@ function turnFromRun(run: RunSummary): Turn {
           escalated: Boolean(run.escalated),
         }
       : null,
+    lane: null,
+    laneReason: null,
+    covered: null,
     task: "ask",
     followups: [],
   };
@@ -270,6 +282,9 @@ export function useChat() {
                 elapsedMs: result.elapsed_ms ?? null,
                 llmCalls: result.llm_calls ?? null,
                 route: result.route ?? turn.route,
+                lane: result.lane ?? turn.lane,
+                laneReason: result.lane_reason ?? turn.laneReason,
+                covered: result.covered ?? turn.covered,
                 task: result.task ?? task,
                 followups: result.followups ?? [],
               }));
