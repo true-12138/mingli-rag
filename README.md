@@ -1,15 +1,21 @@
-# 古籍文献 RAG Agent · v1.9
+# 古籍文献 RAG Agent · v3.1
 
-**一个「只回答古籍原文里写了什么」的检索增强 Agent。**
-检索不到依据，它说不知道——而不是编一段听起来像古文的回答。
+**问古 · 对话式测算：先讲人话，再给出处。**
+v1 证明了“可追溯”：只用 Top-5 片段作答，每句绑 `chunk_id`，答不了就拒答。
+v3 证明了“普通用户能用”：入口改成对话，六个功能块贴在输入框上沿，点一下就开始，不用先填表单。
 
 [项目主页](https://thetrue.cn/) ·
+[v3.1 说明](docs/v3.1.md) ·
+[PRD v3](docs/PRD-v3.md) ·
+[竞品调研](docs/competitor-research.md) ·
 [五段录屏](docs/demo/) ·
 在线 Demo：https://thetrue.cn/ ·
 [HTTP API 文档](#61-http-apiv14) ·
 [检索评测明细](eval/baselines.md) ·
 [Agent A/B 报告](eval/REPORT.md) ·
 [局限清单](#5-局限诚实清单)
+
+> **部署状态**：v3.1 代码与测试已完成，尚未部署到 https://thetrue.cn/ ，线上仍为 v1.9 版本。
 
 | 维度 | 实测 |
 |---|---|
