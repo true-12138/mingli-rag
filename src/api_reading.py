@@ -20,6 +20,7 @@ from pydantic import BaseModel, Field
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+import points
 import reading_flow
 import vision
 from db import repo
@@ -168,6 +169,12 @@ def reading_step(
     except Exception:
         logger.exception("reading step failed intent=%s system=%s", req.intent, req.system)
         raise HTTPException(status_code=500, detail="测算失败，请稍后再试") from None
+    if result.get("status") == "ready":
+        # 只有真的生成了解读才扣点；need_intent / need_image / need_input / error 不扣。
+        points.charge(
+            session, anonymous_id or None, key, reason="reading",
+            ref=str(result.get("intent") or ""),
+        )
     if user is not None:
         _remember(session, user, req, result)
     if result.get("status") == "ready":

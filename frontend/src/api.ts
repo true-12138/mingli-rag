@@ -34,6 +34,13 @@ export function anonymousId(): string {
   return value;
 }
 
+// 点数余额变化时广播，侧栏余额卡片据此刷新（扣点发生在流式回答/相术提问/抽签解读里）。
+export const POINTS_CHANGED_EVENT = "mingli:points-changed";
+
+function notifyPointsChanged(): void {
+  if (typeof window !== "undefined") window.dispatchEvent(new Event(POINTS_CHANGED_EVENT));
+}
+
 async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
   const headers: Record<string, string> = {
     "X-Anonymous-Id": anonymousId(),
@@ -529,11 +536,14 @@ export interface ReadingStepResponse {
   followups?: string[];
 }
 
-export function stepReading(req: ReadingStepRequest): Promise<ReadingStepResponse> {
-  return request<ReadingStepResponse>("/v1/reading/step", {
+export async function stepReading(req: ReadingStepRequest): Promise<ReadingStepResponse> {
+  const res = await request<ReadingStepResponse>("/v1/reading/step", {
     method: "POST",
     body: JSON.stringify(req),
   });
+  // 只有 status=ready 才扣点（need_intent / need_input 等不扣），此时刷新余额。
+  if (res.status === "ready") notifyPointsChanged();
+  return res;
 }
 
 /**
@@ -627,7 +637,7 @@ export function drawName(input: NameInput): Promise<NameChart> {
   });
 }
 
-export function readFortune(
+export async function readFortune(
   kind: FortuneKind,
   params: Record<string, unknown>,
   question?: string,
@@ -635,10 +645,88 @@ export function readFortune(
 ): Promise<FortuneReading> {
   // 解读可能调用模型，等得比普通请求久；
   // key 不从前端传，走服务端环境变量。
-  return request<FortuneReading>("/v1/fortune/read", {
+  const res = await request<FortuneReading>("/v1/fortune/read", {
     method: "POST",
     body: JSON.stringify({ kind, params, question: question || null, note: note || null }),
   });
+  notifyPointsChanged();
+  return res;
+}
+
+// ---------- 点数与广告奖励 ----------
+
+export type PointsAdProvider = "pangle" | "mock" | "none";
+export type PurchaseProvider = "stripe" | "mock" | "none";
+
+export interface PointPackage {
+  id: string;
+  points: number;
+  amount_cents: number;
+  currency: string;
+}
+
+export interface PointsInfo {
+  enabled: boolean;
+  balance: number;
+  cost_per_turn: number;
+  signup_bonus: number;
+  ad_reward: number;
+  ad_daily_limit: number;
+  ad_today: number;
+  ad_remaining_today: number;
+  ad_provider: PointsAdProvider;
+  ad_mock_enabled: boolean;
+  ad_pangle_configured: boolean;
+  packages?: PointPackage[];
+  purchase_provider?: PurchaseProvider;
+  stripe_mock_enabled?: boolean;
+  stripe_webhook_configured?: boolean;
+  adsense_client_id?: string;
+  adsense_slot_id?: string;
+}
+
+export interface AdRewardResponse extends PointsInfo {
+  ok: boolean;
+  credited: boolean;
+  reward: number;
+}
+
+export interface CheckoutResponse {
+  ok: boolean;
+  provider: "stripe" | "mock";
+  /** 仅 mock 模式：直接入账，带上入账结果 */
+  mock?: boolean;
+  credited?: boolean;
+  reward?: number;
+  balance?: number;
+  order_id?: number;
+  package_id?: string;
+  /** 仅真实 Stripe 模式：跳转到这个地址完成刷卡 */
+  checkout_url?: string;
+}
+
+export function getPoints(): Promise<PointsInfo> {
+  return request<PointsInfo>("/v1/points/me");
+}
+
+/** 创建点数套餐订单：mock 直接到账，真实模式返回 Stripe Checkout 地址。 */
+export async function createCheckout(packageId: string): Promise<CheckoutResponse> {
+  const res = await request<CheckoutResponse>("/v1/points/checkout", {
+    method: "POST",
+    body: JSON.stringify({ package_id: packageId }),
+  });
+  if (res.mock) notifyPointsChanged();
+  return res;
+}
+
+/** 仅本地演示：服务端开了 MINGLI_AD_MOCK=1 才能调用，线上走穿山甲回调。 */
+export async function claimAdReward(transId?: string): Promise<AdRewardResponse> {
+  const res = await request<AdRewardResponse>("/v1/points/ad/reward", {
+    method: "POST",
+    body: JSON.stringify(transId ? { trans_id: transId } : {}),
+  });
+  notifyPointsChanged();
+  return res;
 }
 
 // ---------- 会话接口 ----------
@@ -974,6 +1062,8 @@ export async function streamChat(
     }
     throw new ApiError(detail, resp.status);
   }
+  // 后端点数在开流前就扣了，这里只要拿到 200 就刷新侧栏余额。
+  notifyPointsChanged();
   if (!resp.body) throw new ApiError("这条连接没有返回流", 0);
 
   const reader = resp.body.getReader();

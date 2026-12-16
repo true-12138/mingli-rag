@@ -1,5 +1,7 @@
 // 空白对话：按当前页面给三四个真能问到古籍的问题，点一条就发出去。
 // 问题都对着语料里的词写（五岳、剑眉、七政四余、掌厚薄……），点开就能被检索到。
+import { useI18n } from "../i18n";
+
 export const SUGGESTIONS = {
   bazi: [
     "今日运势如何？",
@@ -36,9 +38,10 @@ export function EmptyState({
   onPick: (question: string) => void;
   suggestions?: readonly string[];
 }) {
+  const { t } = useI18n();
   return (
     <div className="empty">
-      <div className="empty__asks" role="group" aria-label="示例问题">
+      <div className="empty__asks" role="group" aria-label={t("empty.asksAria")}>
         {suggestions.map((question) => (
           <button key={question} type="button" className="ask" onClick={() => onPick(question)}>
             {question}

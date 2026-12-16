@@ -8,9 +8,13 @@ Alembic 通过 `db.base.Base.metadata` 发现所有表，所以新增模型后
 """
 from .base import Base, SessionLocal, db_url, engine, get_session, make_engine
 from .models import (
+    AdReward,
     Conversation,
     Feedback,
     Message,
+    PointLedger,
+    PointOrder,
+    PointWallet,
     QuotaLedger,
     Run,
     ToolCall,
@@ -18,11 +22,15 @@ from .models import (
 )
 
 __all__ = [
+    "AdReward",
     "Base",
     "SessionLocal",
     "Conversation",
     "Feedback",
     "Message",
+    "PointLedger",
+    "PointOrder",
+    "PointWallet",
     "QuotaLedger",
     "Run",
     "ToolCall",

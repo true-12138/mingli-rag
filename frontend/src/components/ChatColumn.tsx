@@ -11,6 +11,7 @@ import { EmptyState } from "./EmptyState";
 import { TurnView } from "./TurnView";
 import { chartPlaceholder, chartSuggestions } from "../chartPrompts";
 import { listPendingActions, type FortuneChart, type Mode, type PendingAction } from "../api";
+import { useI18n, type Lang } from "../i18n";
 import type { useChat } from "../useChat";
 
 interface Props {
@@ -24,6 +25,7 @@ interface Props {
 }
 
 export function ChatColumn({ chat, mode, onModeChange, onNew, suggestions }: Props) {
+  const { t, lang } = useI18n();
   const scrollRef = useRef<HTMLDivElement>(null);
   const stickRef = useRef(true);
   const [pendingActions, setPendingActions] = useState<PendingAction[]>([]);
@@ -31,9 +33,9 @@ export function ChatColumn({ chat, mode, onModeChange, onNew, suggestions }: Pro
   // 没有会话时标题固定成「问盘」，免得和右边的「＋ 新对话」重复。
   // 盘面刚挂上、还没开口时，标题直接改成「问这张盘」——
   // 这是整页最显眼的一行字，用户一眼能看出问答已经和盘连上了。
+  const convTitle = chat.conversations.find((conv) => conv.id === chat.activeId)?.title;
   const activeTitle =
-    chat.conversations.find((conv) => conv.id === chat.activeId)?.title ??
-    (chat.chart ? "问这张盘" : "问盘");
+    convTitle || (chat.chart ? t("chat.titleWithChart") : t("chat.title"));
 
   // 挂上盘之后，示例问题换成从这张盘推出来的（日主、月柱十神、识别特征）。
   const emptySuggestions = chartSuggestions(chat.chart) ?? suggestions;
@@ -103,7 +105,7 @@ export function ChatColumn({ chat, mode, onModeChange, onNew, suggestions }: Pro
   const anchorTurn = chat.turns[chat.turns.length - 1];
 
   return (
-    <aside className="chat-pane" aria-label="问盘">
+    <aside className="chat-pane" aria-label={t("chat.aria")}>
       <header className="chat-pane__head">
         <div className="chat-pane__title" title={activeTitle}>
           {activeTitle}
@@ -113,9 +115,9 @@ export function ChatColumn({ chat, mode, onModeChange, onNew, suggestions }: Pro
           className="chat-pane__new"
           onClick={onNew}
           disabled={chat.streaming}
-          title="开一条新对话"
+          title={t("chat.newTitle")}
         >
-          ＋ 新对话
+          {t("chat.new")}
         </button>
       </header>
 
@@ -123,16 +125,16 @@ export function ChatColumn({ chat, mode, onModeChange, onNew, suggestions }: Pro
         <div
           className="chart-note"
           role="status"
-          title="之后的追问都会带上这张盘"
+          title={t("chat.chartNoteTitle")}
         >
-          <span className="chart-note__tag">本盘</span>
-          <span className="chart-note__text">{chartLabel(chat.chart)}</span>
+          <span className="chart-note__tag">{t("chat.chartTag")}</span>
+          <span className="chart-note__text">{chartLabel(chat.chart, lang)}</span>
           <button
             type="button"
             className="chart-note__close"
             onClick={chat.clearChart}
-            aria-label="移除盘面"
-            title="移除盘面，之后的追问不再带这张盘"
+            aria-label={t("chat.removeChart")}
+            title={t("chat.removeChartTitle")}
           >
             ×
           </button>
@@ -142,7 +144,7 @@ export function ChatColumn({ chat, mode, onModeChange, onNew, suggestions }: Pro
       {chat.fatal && (
         <div className="banner" role="alert">
           <span>{chat.fatal}</span>
-          <button className="banner__close" onClick={chat.clearFatal} aria-label="关闭">
+          <button className="banner__close" onClick={chat.clearFatal} aria-label={t("chat.close")}>
             ×
           </button>
         </div>
@@ -165,10 +167,12 @@ export function ChatColumn({ chat, mode, onModeChange, onNew, suggestions }: Pro
               />
             ))
           )}
-          {chat.loadingThread && <div className="thread__loading">正在打开会话…</div>}
+          {chat.loadingThread && (
+            <div className="thread__loading">{t("chat.loadingThread")}</div>
+          )}
 
           {restoredActions.length > 0 && (
-            <div className="actions" aria-label="待确认的工具调用">
+            <div className="actions" aria-label={t("chat.actionsAria")}>
               {restoredActions.map((action) => (
                 <ActionCard
                   key={action.id}
@@ -197,21 +201,28 @@ export function ChatColumn({ chat, mode, onModeChange, onNew, suggestions }: Pro
   );
 }
 
-function chartLabel(chart: FortuneChart): string {
+function chartLabel(chart: FortuneChart, lang: Lang): string {
+  const en = lang === "en";
   switch (chart.kind) {
     case "bazi":
-      return `八字 · 日主${chart.day_master} · 日柱${chart.sizhu["日柱"] ?? ""}`;
+      return en
+        ? `BaZi · Day Master ${chart.day_master} · Day pillar ${chart.sizhu["日柱"] ?? ""}`
+        : `八字 · 日主${chart.day_master} · 日柱${chart.sizhu["日柱"] ?? ""}`;
     case "astro":
-      return `星盘 · 上升${chart.asc.sign}`;
+      return en ? `Astro · Ascendant ${chart.asc.sign}` : `星盘 · 上升${chart.asc.sign}`;
     case "tarot":
-      return `塔罗 · ${chart.cards.length} 张`;
+      return en ? `Tarot · ${chart.cards.length} card(s)` : `塔罗 · ${chart.cards.length} 张`;
     case "physiognomy": {
       const count = Object.values(chart.features).filter(Boolean).length;
-      return `${chart.subject} · ${count} 项特征`;
+      return en
+        ? `${chart.subject === "手相" ? "Palm" : "Face"} · ${count} feature(s)`
+        : `${chart.subject} · ${count} 项特征`;
     }
     case "name":
-      return `姓名 · ${chart.full} · 三才${chart.sancai.combo}`;
+      return en
+        ? `Name · ${chart.full} · Three Talents ${chart.sancai.combo}`
+        : `姓名 · ${chart.full} · 三才${chart.sancai.combo}`;
     default:
-      return "盘面";
+      return en ? "Chart" : "盘面";
   }
 }

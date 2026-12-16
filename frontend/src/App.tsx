@@ -8,7 +8,9 @@ import { MaterialsPage } from "./pages/MaterialsPage";
 import { MemoryPage } from "./pages/MemoryPage";
 import { PhysiognomyPage } from "./pages/PhysiognomyPage";
 import type { Mode } from "./api";
+import { useI18n } from "./i18n";
 import { useChat } from "./useChat";
+import { usePoints } from "./usePoints";
 
 // 轻量 hash 路由：#/home、#/chart、#/physiognomy、#/memory、#/materials、#/about。
 // 根地址落到首页；问答已并入术数页面；旧的 #/chat、#/fortune、#/astro 都落到排盘页
@@ -26,6 +28,7 @@ function readView(): View {
 export default function App() {
   // useChat 放在 App：切页签时正在生成的回答不会丢，盘面也只挂一份
   const chat = useChat();
+  const points = usePoints();
   // 默认用固定 RAG：实测 2.9–3.3s/题，查证后回答（agent）196.8s/题。
   // 公网工具态先保证「问一句等几秒」；需要多步查证时用户可手动切到「查证后回答」。
   const [mode, setMode] = useState<Mode>("rag");
@@ -33,6 +36,31 @@ export default function App() {
   const [drawer, setDrawer] = useState(false);
   // 对话页自己管会话：侧栏点「新对话」时加一，AskPage 清空并丢掉存档。
   const [askNonce, setAskNonce] = useState(0);
+  const { t } = useI18n();
+  const [checkoutNotice, setCheckoutNotice] = useState<"success" | "cancel" | null>(
+    null,
+  );
+  const refreshPoints = points.refresh;
+
+  // Stripe Checkout 支付完跳回 /?checkout=success|cancel：清掉查询参数、刷新余额。
+  // 成功时多点一次刷新，给 webhook 入账留一点延迟。
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    const result = params.get("checkout");
+    if (result !== "success" && result !== "cancel") return;
+    setCheckoutNotice(result);
+    params.delete("checkout");
+    const qs = params.toString();
+    window.history.replaceState(
+      {},
+      "",
+      `${window.location.pathname}${qs ? `?${qs}` : ""}${window.location.hash}`,
+    );
+    if (result !== "success") return;
+    void refreshPoints();
+    const timer = window.setTimeout(() => void refreshPoints(), 3000);
+    return () => window.clearTimeout(timer);
+  }, [refreshPoints]);
 
   useEffect(() => {
     const onHash = () => {
@@ -79,6 +107,13 @@ export default function App() {
           setDrawer(false);
         }}
         onRemove={chat.remove}
+        points={points.info}
+        pointsLoading={points.loading}
+        pointsClaiming={points.claiming}
+        pointsPurchasing={points.purchasing}
+        pointsError={points.error}
+        onClaimAd={points.claim}
+        onPurchase={points.purchase}
       />
 
       <div className="scrim" onClick={() => setDrawer(false)} aria-hidden="true" />
@@ -115,6 +150,24 @@ export default function App() {
         {view === "materials" && <MaterialsPage onOpenDrawer={openDrawer} />}
         {view === "about" && <AboutPage onOpenDrawer={openDrawer} />}
       </main>
+
+      {checkoutNotice && (
+        <div
+          className={`checkout-toast${
+            checkoutNotice === "cancel" ? " checkout-toast--cancel" : ""
+          }`}
+          role="status"
+        >
+          <span>
+            {checkoutNotice === "success"
+              ? t("points.checkoutSuccess")
+              : t("points.checkoutCancel")}
+          </span>
+          <button type="button" onClick={() => setCheckoutNotice(null)}>
+            {t("points.dismiss")}
+          </button>
+        </div>
+      )}
     </div>
   );
 }

@@ -27,16 +27,19 @@ from typing import Any, Literal
 import requests
 from fastapi import APIRouter, Depends, Header, HTTPException
 from pydantic import BaseModel, Field, ValidationError
+from sqlalchemy.orm import Session
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from fortune import draw_tarot, natal_chart, paipan_bazi
 from fortune import intake, interpret, name as name_fortune
 from fortune.intake import AstroRequest, BaziRequest, MODELS, NameRequest, TarotRequest
+from db.base import get_session
 from guards import _quota, _require_token, _slot
 
 import chart_memory
 import followups
+import points
 
 logger = logging.getLogger("mingli.api.fortune")
 
@@ -286,6 +289,7 @@ def read_fortune(
     req: ReadRequest,
     x_deepseek_key: str | None = Header(default=None),
     x_anonymous_id: str | None = Header(default=None, alias="X-Anonymous-Id"),
+    session: Session = Depends(get_session),
     _: None = Depends(_quota),
     __: None = Depends(_slot),
 ) -> dict[str, Any]:
@@ -298,6 +302,8 @@ def read_fortune(
     chart = _chart_from_params(req.kind, req.params)
     memories, history, records = _read_context(x_anonymous_id, req.conversation_id)
     key = (x_deepseek_key or "").strip() or None
+    # 解读要调模型，先看点数够不够；上游失败不扣。
+    points.ensure_affordable(session, x_anonymous_id, key)
     try:
         result = interpret.read(
             chart, question=req.question, user_note=req.note, api_key=key,
@@ -320,6 +326,7 @@ def read_fortune(
         len(result.get("citations_chunk_ids") or []),
         len(result.get("retrieved_chunk_ids") or []),
     )
+    points.charge(session, x_anonymous_id, key, reason="fortune", ref=req.kind)
     # 追问与摘要都是纯模板：零额外模型调用，秒回。
     result["followups"] = followups.suggest(chart, memories, req.question)
     result["chart_digest"] = chart_memory.summarize(chart)

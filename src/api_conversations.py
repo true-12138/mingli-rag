@@ -37,6 +37,7 @@ import dispatch
 import materials
 import memory
 import orchestrator
+import points
 import rag
 import usage
 from db import repo
@@ -972,6 +973,8 @@ def chat_in_conversation(
     run_mode = "rag" if path == "read" else _effective_mode(plan, lane_info, req.mode)
     started = time.perf_counter()
     trace_id = uuid.uuid4().hex
+    # 调模型前先看点数够不够：不够直接 402，不再白跑一次模型。
+    points.ensure_affordable(session, anonymous_id, key)
     # 先落一条 running 记录：即使模型调用中途失败，数据库里也能看到这次运行。
     run = repo.create_run(session, conv, trace_id, run_mode, req.question)
     usage.reset()
@@ -1054,6 +1057,8 @@ def chat_in_conversation(
             chart_records=chart_records,
         )
 
+    # 答出来才扣点：上面的上游失败/配置错误都不会走到这里。
+    points.charge(session, anonymous_id, key, reason="chat", ref=trace_id)
     elapsed_ms = (time.perf_counter() - started) * 1000
     tokens = usage.snapshot()
     METRICS.observe_llm(tokens)
@@ -1197,8 +1202,13 @@ async def chat_in_conversation_stream(
     run_mode = "rag" if path == "read" else _effective_mode(plan, lane_info, req.mode)
     started = time.perf_counter()
     trace_id = uuid.uuid4().hex
+    # 流式一旦开出去就无法再回 402：开流前先校验余额并扣点。
+    await asyncio.to_thread(points.ensure_affordable, session, anonymous_id, key)
     run = await asyncio.to_thread(
         repo.create_run, session, conv, trace_id, run_mode, req.question
+    )
+    await asyncio.to_thread(
+        points.charge, session, anonymous_id, key, "chat", trace_id
     )
     client = llm.default_client()
     queue: "asyncio.Queue[str | None]" = asyncio.Queue()

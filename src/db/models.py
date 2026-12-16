@@ -77,6 +77,13 @@ class User(Base):
         cascade="all, delete-orphan",
         passive_deletes=True,
     )
+    point_wallet = relationship(
+        "PointWallet",
+        back_populates="user",
+        uselist=False,
+        cascade="all, delete-orphan",
+        passive_deletes=True,
+    )
 
 
 class Conversation(Base):
@@ -437,3 +444,97 @@ class QuotaLedger(Base):
     updated_at = Column(
         DateTime(timezone=True), nullable=False, default=utcnow, onupdate=utcnow
     )
+
+
+class PointWallet(Base):
+    """用户点数钱包：一行一个用户，余额不能为负。
+
+    扣点用条件 UPDATE（`balance >= cost`）保证并发下不会扣成负数；
+    每一次加减都在 `point_ledger` 留一条流水，方便对账与排查。
+    """
+
+    __tablename__ = "point_wallets"
+    __table_args__ = (
+        CheckConstraint("balance >= 0", name="ck_point_wallets_balance_nonneg"),
+    )
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    user_id = Column(
+        Integer,
+        ForeignKey("users.id", ondelete="CASCADE"),
+        nullable=False,
+        unique=True,
+        index=True,
+    )
+    balance = Column(Integer, nullable=False, default=0)
+    created_at = Column(DateTime(timezone=True), nullable=False, default=utcnow)
+    updated_at = Column(
+        DateTime(timezone=True), nullable=False, default=utcnow, onupdate=utcnow
+    )
+
+    user = relationship("User", back_populates="point_wallet")
+
+
+class PointLedger(Base):
+    """点数流水：正数是发放（注册赠送 / 广告奖励），负数是消耗（问答 / 解读）。"""
+
+    __tablename__ = "point_ledger"
+    __table_args__ = (
+        Index("idx_point_ledger_user_created", "user_id", "created_at"),
+    )
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    user_id = Column(
+        Integer, ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    delta = Column(Integer, nullable=False)
+    reason = Column(String(32), nullable=False)  # signup / chat / reading / fortune / ad_reward
+    ref = Column(String(128), nullable=True)  # trace_id / trans_id / intent
+    balance_after = Column(Integer, nullable=False)
+    created_at = Column(DateTime(timezone=True), nullable=False, default=utcnow, index=True)
+
+
+class AdReward(Base):
+    """已入账的广告奖励：`trans_id` 唯一，平台回调重试不会重复加点。"""
+
+    __tablename__ = "ad_rewards"
+    __table_args__ = (
+        UniqueConstraint("trans_id", name="uq_ad_rewards_trans_id"),
+    )
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    provider = Column(String(32), nullable=False, default="pangle")  # pangle / mock
+    trans_id = Column(String(128), nullable=False)
+    user_id = Column(
+        Integer, ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    reward = Column(Integer, nullable=False)
+    created_at = Column(DateTime(timezone=True), nullable=False, default=utcnow, index=True)
+
+
+class PointOrder(Base):
+    """点数购买订单（Stripe Checkout）。
+
+    状态只从 pending 条件更新到 paid；Stripe webhook 重试或重复投递时，
+    后到的请求看到 paid 直接返回，不会重复加点。
+    """
+
+    __tablename__ = "point_orders"
+    __table_args__ = (
+        UniqueConstraint("provider_session_id", name="uq_point_orders_session"),
+        Index("idx_point_orders_user_created", "user_id", "created_at"),
+    )
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    user_id = Column(
+        Integer, ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    package_id = Column(String(32), nullable=False)
+    points = Column(Integer, nullable=False)
+    amount_cents = Column(Integer, nullable=False)
+    currency = Column(String(8), nullable=False, default="usd")
+    provider = Column(String(16), nullable=False, default="stripe")
+    provider_session_id = Column(String(255), nullable=True)
+    status = Column(String(16), nullable=False, default="pending")  # pending / paid / canceled
+    created_at = Column(DateTime(timezone=True), nullable=False, default=utcnow, index=True)
+    paid_at = Column(DateTime(timezone=True), nullable=True)

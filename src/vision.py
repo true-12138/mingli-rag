@@ -37,6 +37,19 @@ PALM_OPTIONS: dict[str, tuple[str, ...]] = {
 MAX_IMAGE_BYTES = 8 * 1024 * 1024
 MAX_SIDE = 1600
 
+# 图片级质量阈值：在长边缩到 800 的灰度图上计算。
+# 阈值来自 data/acceptance/palm_20261216 的 15 张 Wikimedia 样张标定：
+# 清晰样张 Laplacian 方差 96–11245，失焦样张约 8；过暗样张 mean < 40，
+# 纯黑/严重欠曝 0；正常曝光 mean 72–203，过曝判定只拦 mean > 225 或高光溢出 > 35%。
+QUALITY_SIDE = 800
+BLUR_VAR_MIN = 35.0
+DARK_MEAN_MIN = 40.0
+BRIGHT_MEAN_MAX = 225.0
+CLIP_RATIO_MAX = 0.35
+# 手掌张开度：四指（食指/中指/无名指/小指）指尖相对指根离手腕的伸长量 / 掌长。
+# 摊开的手 0.73–1.04，握拳 -0.30–-0.12。
+PALM_OPEN_MIN = 0.30
+
 
 class VisionError(ValueError):
     """图片不可用、没检测到脸/手等用户可理解的错误。"""
@@ -82,6 +95,41 @@ def _decode(image: bytes):
         scale = MAX_SIDE / float(max(h, w))
         img = cv2.resize(img, (int(w * scale), int(h * scale)), interpolation=cv2.INTER_AREA)
     return img
+
+
+def _image_quality(img) -> dict[str, float]:
+    """拍摄质量检查：糊、太暗、过曝。不合格直接抛 VisionError，让用户重拍。
+
+    只做与识别可靠性直接相关的判断，不做审美评分。清晰度用 Laplacian 方差，
+    亮度和高光占比用灰度直方图；都在缩小图上算，避免大图拖慢接口。
+    """
+    import cv2
+
+    h, w = img.shape[:2]
+    scale = min(1.0, QUALITY_SIDE / float(max(h, w)))
+    if scale < 1.0:
+        small = cv2.resize(img, (int(w * scale), int(h * scale)), interpolation=cv2.INTER_AREA)
+    else:
+        small = img
+    gray = cv2.cvtColor(small, cv2.COLOR_BGR2GRAY)
+    lap_var = float(cv2.Laplacian(gray, cv2.CV_64F).var())
+    mean = float(gray.mean())
+    total = float(gray.size) or 1.0
+    dark_ratio = float((gray < 40).sum()) / total
+    clip_ratio = float((gray > 245).sum()) / total
+    metrics = {
+        "laplacian_var": round(lap_var, 1),
+        "brightness": round(mean, 1),
+        "dark_ratio": round(dark_ratio, 3),
+        "clip_ratio": round(clip_ratio, 3),
+    }
+    if mean < DARK_MEAN_MIN:
+        raise VisionError("照片太暗了，细节看不清。请到光线充足的地方重拍。")
+    if mean > BRIGHT_MEAN_MAX or clip_ratio > CLIP_RATIO_MAX:
+        raise VisionError("照片过曝或反光太强，细节看不清。请避开强光或反光再拍。")
+    if lap_var < BLUR_VAR_MIN:
+        raise VisionError("照片有点模糊，细节看不清。请拿稳手机、对焦后再拍。")
+    return metrics
 
 
 def _dist(a, b) -> float:
@@ -227,25 +275,55 @@ def _face_features(img):
 
 # ---------- 手相 ----------
 
-def _palm_features(img):
+def _hand_openness(pts) -> float:
+    """四指伸展程度：指尖相对指根离手腕多伸出多少，按掌长归一化。
+
+    握拳时指尖缩回指根附近，值 <= 0；摊开时约 0.7–1.0。手背/握拳照片
+    MediaPipe 有时仍会给 21 点，有了这个指标才能拦下来。
+    """
+    palm_len = max(1.0, _dist(pts[0], pts[9]))
+    values = []
+    for mcp, tip in ((5, 8), (9, 12), (13, 16), (17, 20)):
+        values.append((_dist(pts[0], pts[tip]) - _dist(pts[0], pts[mcp])) / palm_len)
+    return sum(values) / len(values)
+
+
+def _palm_features(img, image_quality: dict[str, float] | None = None):
     import cv2
     import mediapipe as mp
     import numpy as np
 
     rgb = cv2.cvtColor(img, cv2.COLOR_BGR2RGB)
+    # 检测阈值放低到 0.15 并允许两只手：Wikimedia 样张里双掌并排的图在 0.45/0.25
+    # 下完全漏检，0.15 下两只手都能检出（0.97/0.73）；非手掌/墨印在 0.1 下仍为
+    # 0 检出，不担心把负例放进来。真正的过滤靠下面的张开度检查（拦握拳）。
     with mp.solutions.hands.Hands(
         static_image_mode=True,
-        max_num_hands=1,
-        min_detection_confidence=0.45,
-        min_tracking_confidence=0.45,
+        max_num_hands=2,
+        min_detection_confidence=0.15,
+        min_tracking_confidence=0.15,
     ) as hands:
         result = hands.process(rgb)
     if not result.multi_hand_landmarks:
         raise VisionError("没有检测到手掌。请把手掌摊平、掌心朝向镜头，拍清掌纹。")
 
     h, w = img.shape[:2]
-    lm = result.multi_hand_landmarks[0].landmark
-    pts = [(float(p.x) * w, float(p.y) * h) for p in lm]
+    candidates = []
+    for hand_lm in result.multi_hand_landmarks:
+        hand_pts = [(float(p.x) * w, float(p.y) * h) for p in hand_lm.landmark]
+        openness = _hand_openness(hand_pts)
+        area = _dist(hand_pts[0], hand_pts[9]) * _dist(hand_pts[5], hand_pts[17])
+        candidates.append((hand_pts, openness, area))
+
+    open_hands = [c for c in candidates if c[1] >= PALM_OPEN_MIN]
+    if not open_hands:
+        raise VisionError(
+            "手掌没有摊开，或拍到的是手背/握拳。请把掌心朝向镜头、五指自然伸展，再拍一张。"
+        )
+    # 多只手时取面积最大的一只（通常是离镜头最近/最完整的那只）
+    open_hands.sort(key=lambda c: c[2], reverse=True)
+    pts, openness, _area = open_hands[0]
+    hand_count = len(candidates)
 
     palm_len = max(1.0, _dist(pts[0], pts[9]))
     palm_w = max(1.0, _dist(pts[5], pts[17]))
@@ -310,18 +388,25 @@ def _palm_features(img):
     conf["掌纹"] = round(_clamp(0.35 + abs(dark_ratio - 0.10) * 2.2), 2)
 
     notes = []
+    if hand_count > 1:
+        notes.append("画面里有多只手，已按较大且摊开的那只识别；只拍一只手会更准。")
     if min(palm_len, palm_w) < min(h, w) * 0.12:
         notes.append("手掌在画面里偏小，靠近一点会更准。")
     notes.append("掌纹名（生命线 / 智慧线 / 感情线）自动判断容易误判，已留空；可以在对话里补一句。")
 
-    return feats, conf, notes, {
+    quality = {
         "hand_found": True,
         "palm_ratio": round(ratio, 2),
         "finger_ratio": round(finger_len, 2),
         "dark_ratio": round(dark_ratio, 3),
         "long_lines": long_lines,
         "landmarks": len(pts),
+        "hands_detected": hand_count,
+        "openness": round(openness, 2),
     }
+    if image_quality:
+        quality["image"] = image_quality
+    return feats, conf, notes, quality
 
 
 def _clean(subject: str, feats: dict[str, str], conf: dict[str, float]):
@@ -340,11 +425,13 @@ def analyze(image: bytes, subject: str) -> dict[str, Any]:
     if subject not in ("face", "palm"):
         raise VisionError("subject 只能是 face 或 palm。")
     img = _decode(image)
+    image_quality = _image_quality(img)
     if subject == "face":
         feats, conf, notes, quality = _face_features(img)
+        quality["image"] = image_quality
         label = "面相"
     else:
-        feats, conf, notes, quality = _palm_features(img)
+        feats, conf, notes, quality = _palm_features(img, image_quality)
         label = "手相"
     clean, clean_conf = _clean(subject, feats, conf)
     if not clean:

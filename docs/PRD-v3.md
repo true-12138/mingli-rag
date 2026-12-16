@@ -109,7 +109,7 @@ v3 改变入口与叙事，不推翻底层：
 | R31 | P0 | 对话式首页：功能块紧贴输入框上沿，不设额外表单；结果与追问在同一对话流 | 输入框上方出现六个功能块；无任何必填表单；发送后结果作为对话气泡出现 | ✅ | `AskPage.tsx`、`ask.css`、`App.tsx`；1440 / 768 / 390 三档截图检查通过 |
 | R32 | P0 | 槽位对话：一次问一格；八字只问出生城市，经纬度服务端解析 | 八字完整日期 + 时辰 + 性别后只问“城市”；回答城市后可出结果；未知城市不阻断但有警告 | ✅ | `reading_flow.py`、`tests/test_reading_flow.py` |
 | R33 | P0 | 输出话术：大白话在前，出处在后，可点开原文 | `answer` 顺序为 summary → sections → `【依据】`；引用编号只来自本轮片段 | 🟡 功能与契约测试通过；八字结果态三档截图已确认`【依据】`与出处可展开；话术质量未做人工评测 | `src/fortune/interpret.py`、`src/answer_policy.py`、`tests/test_prompt_contract.py`、`AnswerBody.tsx`、`Sources.tsx` |
-| R34 | P0 | 相术自动识别：上传照片提取脸型、眉形、眼形、鼻形、口形 / 掌形、掌纹，不再手填 | 无手动特征下拉框；`/v1/vision/analyze` 返回词表内特征；空图 / 超 8MB / 非图片返回可读错误；照片不落盘 | 🟡 本机用真实肖像跑通识别与相术回答；手掌照与目标服务器验收未做 | `src/vision.py`、`src/api_reading.py`、`PhysiognomyPanel.tsx`、`tests/test_reading_flow.py`、`tests/test_api.py` |
+| R34 | P0 | 相术自动识别：上传照片提取脸型、眉形、眼形、鼻形、口形 / 掌形、掌纹，不再手填 | 无手动特征下拉框；`/v1/vision/analyze` 返回词表内特征；空图 / 超 8MB / 非图片返回可读错误；照片不落盘 | 🟡 本机用真实肖像跑通识别与相术回答；已加拍照质量检查（暗/过曝/模糊/握拳）；本机 15 张 Wikimedia 手掌照验收：8 张摊开手掌接受 4、5 张负例/握拳全拒、06 手背误接受（已知局限），见 `data/acceptance/palm_20261216/REPORT.md`；目标服务器验收未做 | `src/vision.py`、`src/api_reading.py`、`PhysiognomyPanel.tsx`、`tests/test_reading_flow.py`、`tests/test_api.py` |
 | R35 | P0 | 关系分析：姻缘 / 友谊，两个人的盘，八字 / 星盘 / 姓名三种体系 | 三种体系均返回 0–100 分、四级等级、四个维度、加分与摩擦项；同一输入结果确定 | ✅ | `src/fortune/compat.py`、`tests/test_reading_flow.py` |
 | R36 | P1 | 竞品调研：塔罗、八字 / 星盘小程序与网页的交互与话术 | 形成文档，含竞品地图、交互模式、话术模式、采用 / 不采用清单与来源 | ✅ | `docs/competitor-research.md` |
 | R37 | P0 | 体系由用户选择：八字 / 星盘 / 姓名并列，可换体系重看 | 未指定体系时返回三选一；结果页提供“换个口径再看” | ✅ | `reading_flow.py`、`AskPage.tsx` |

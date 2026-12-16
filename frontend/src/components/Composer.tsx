@@ -3,15 +3,14 @@
 import { useEffect, useRef, useState } from "react";
 
 import type { Mode } from "../api";
+import { useI18n, type MessageKey } from "../i18n";
 
 // 模式名够短就直接显示；解释放 title，鼠标悬停和读屏都能拿到。
-const MODES: { value: Mode; label: string; hint: string }[] = [
-  { value: "rag", label: "原文直答", hint: "单轮检索，最快" },
-  { value: "agent", label: "查证后回答", hint: "多步翻书取证，更慢也更全" },
-  { value: "multi", label: "多书对照", hint: "比较多部古籍的说法" },
+const MODES: { value: Mode; label: MessageKey; hint: MessageKey }[] = [
+  { value: "rag", label: "mode.rag", hint: "mode.ragHint" },
+  { value: "agent", label: "mode.agent", hint: "mode.agentHint" },
+  { value: "multi", label: "mode.multi", hint: "mode.multiHint" },
 ];
-
-const PLACEHOLDER = "输入问题，或贴一段原文";
 
 interface Props {
   mode: Mode;
@@ -31,6 +30,7 @@ export function Composer({
   onSend,
   onStop,
 }: Props) {
+  const { t } = useI18n();
   const [text, setText] = useState("");
   const inputRef = useRef<HTMLTextAreaElement>(null);
 
@@ -52,7 +52,7 @@ export function Composer({
   return (
     <div className="composer">
       <div className="composer__inner">
-        <div className="modes" role="tablist" aria-label="回答方式">
+        <div className="modes" role="tablist" aria-label={t("composer.modesAria")}>
           {MODES.map((item) => (
             <button
               key={item.value}
@@ -62,9 +62,9 @@ export function Composer({
               className={`modes__item${mode === item.value ? " modes__item--on" : ""}`}
               onClick={() => onModeChange(item.value)}
               disabled={streaming}
-              title={item.hint}
+              title={t(item.hint)}
             >
-              {item.label}
+              {t(item.label)}
             </button>
           ))}
         </div>
@@ -74,7 +74,7 @@ export function Composer({
             ref={inputRef}
             rows={1}
             value={text}
-            placeholder={placeholder ?? PLACEHOLDER}
+            placeholder={placeholder ?? t("composer.placeholder")}
             onChange={(event) => setText(event.target.value)}
             onKeyDown={(event) => {
               if (event.key !== "Enter" || event.shiftKey) return;
@@ -82,13 +82,13 @@ export function Composer({
               event.preventDefault();
               submit();
             }}
-            aria-label="输入问题"
-            title="Enter 发送，Shift + Enter 换行"
+            aria-label={t("composer.inputAria")}
+            title={t("composer.inputTitle")}
           />
           {streaming ? (
             <button type="button" className="send send--stop" onClick={onStop}>
               <span className="send__square" aria-hidden="true" />
-              停止
+              {t("composer.stop")}
             </button>
           ) : (
             <button
@@ -96,9 +96,9 @@ export function Composer({
               className="send"
               onClick={submit}
               disabled={text.trim().length === 0}
-              aria-label="发送"
+              aria-label={t("composer.sendAria")}
             >
-              发送
+              {t("composer.send")}
               <span className="send__arrow" aria-hidden="true">
                 ↑
               </span>

@@ -43,6 +43,7 @@ import requests
 from fastapi import Depends, FastAPI, Header, HTTPException, Request
 from fastapi.responses import JSONResponse, PlainTextResponse, StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field, field_validator
+from sqlalchemy.orm import Session
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
@@ -50,11 +51,13 @@ import agent
 import agent_multi
 import api_conversations
 import api_fortune
+import api_points
 import api_reading
 import gate
 import interpret
 import lanes
 import llm
+import points
 import rag
 import retrieval
 import segment
@@ -62,7 +65,7 @@ import semcache
 import sse
 import terms
 import usage
-from db.base import db_info
+from db.base import db_info, get_session
 from guards import (
     MAX_CONCURRENCY,
     STREAM_CONCURRENCY,
@@ -108,6 +111,8 @@ app = FastAPI(
 app.include_router(api_conversations.router)
 app.include_router(api_fortune.router)
 app.include_router(api_reading.router)
+app.include_router(api_points.router)
+app.include_router(api_points.public_router)
 # request id、结构化日志、/metrics 共用这一个中间件
 install_observability(app)
 
@@ -376,6 +381,7 @@ def health() -> dict[str, Any]:
         "trace_cache": len(_TRACES),
         "terms": terms.stats(),
         "interpret": interpret.stats(),
+        "points": points.info(),
     }
 
 
@@ -620,6 +626,7 @@ def chat(
     x_deepseek_key: str | None = Header(default=None),
     x_anonymous_id: str | None = Header(default=None, alias="X-Anonymous-Id"),
     x_no_cache: str | None = Header(default=None, alias="X-No-Cache"),
+    session: Session = Depends(get_session),
     _: None = Depends(_require_token),
     __: None = Depends(_slot),
 ) -> dict[str, Any]:
@@ -661,6 +668,7 @@ def chat(
         return out
 
     check_quota(x_anonymous_id, x_deepseek_key)
+    points.ensure_affordable(session, x_anonymous_id, x_deepseek_key)
 
     try:
         if req.mode == "rag" or lane_info["lane"] != lanes.RAG:
@@ -699,6 +707,8 @@ def chat(
         logger.exception("chat failed trace_id=%s mode=%s", trace_id, req.mode)
         raise HTTPException(status_code=500, detail="生成失败") from exc
 
+    # 模型真的答出来才扣点：缓存命中、参数/上游失败都不扣。
+    points.charge(session, x_anonymous_id, x_deepseek_key, reason="chat", ref=trace_id)
     elapsed_ms = (time.perf_counter() - started) * 1000
     out = dict(result)
     tokens = usage.snapshot()
@@ -745,6 +755,7 @@ async def chat_stream(
     x_deepseek_key: str | None = Header(default=None),
     x_anonymous_id: str | None = Header(default=None, alias="X-Anonymous-Id"),
     x_no_cache: str | None = Header(default=None, alias="X-No-Cache"),
+    session: Session = Depends(get_session),
     _: None = Depends(_require_token),
     __: None = Depends(_stream_slot),
 ) -> StreamingResponse:
@@ -802,6 +813,13 @@ async def chat_stream(
 
     # 缓存未命中才扣额度：命中缓存不消耗 LLM 次数
     check_quota(x_anonymous_id, x_deepseek_key)
+    # 流式一旦开始就无法再回 402：在开流前先校验并扣点（同样只在缓存未命中时）。
+    await asyncio.to_thread(
+        points.ensure_affordable, session, x_anonymous_id, x_deepseek_key
+    )
+    await asyncio.to_thread(
+        points.charge, session, x_anonymous_id, x_deepseek_key, "chat", trace_id
+    )
 
     def push(event: str, data: dict[str, Any]) -> None:
         queue.put_nowait(_sse_frame(event, data))

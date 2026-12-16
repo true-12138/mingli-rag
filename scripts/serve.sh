@@ -70,6 +70,8 @@ start_api() {
     mkdir -p "$STATE_DIR"
     local py
     py="$(pick_python)"
+    info "升级业务库结构（alembic upgrade head）"
+    "$py" -m alembic upgrade head >/dev/null || fail "数据库迁移失败：$py -m alembic upgrade head"
     info "启动 API：$HOST:$PORT，$WORKERS worker，Redis=$REDIS_URL"
     MINGLI_HOST="$HOST" MINGLI_PORT="$PORT" MINGLI_WORKERS="$WORKERS" \
         MINGLI_REDIS_URL="$REDIS_URL" \

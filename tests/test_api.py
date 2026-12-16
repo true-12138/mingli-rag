@@ -30,6 +30,7 @@ class _FakeEncoder:
 def client(monkeypatch):
     monkeypatch.delenv("MINGLI_API_TOKEN", raising=False)
     monkeypatch.delenv("MINGLI_REDIS_URL", raising=False)
+    monkeypatch.setenv("MINGLI_POINTS_ENABLED", "0")
     gate.reset_for_tests()
     semcache.reset_for_tests()
     semcache.set_encoder(_FakeEncoder())

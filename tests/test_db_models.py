@@ -64,6 +64,10 @@ def test_creates_business_tables(session):
         "pending_actions",
         "favorites",
         "chart_records",
+        "point_wallets",
+        "point_ledger",
+        "ad_rewards",
+        "point_orders",
     }
 
 
