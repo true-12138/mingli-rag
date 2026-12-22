@@ -114,6 +114,14 @@ MEMORY_RE = re.compile(
     r"我的(生日|出生地|出生时间|八字)(是|为|多少|在哪|哪天)|"
     r"我出生在|上次(那|这)?张盘|上一次看的盘"
 )
+# 纯寒暄只回一组入口按钮；其余没命中测算关键词的输入都按日常对话答，
+# 不能再统一弹「想先看哪一类？」——那样问什么都是同一句。
+GREETING_RE = re.compile(
+    r"^(?:你好|您好|嗨|hi|hello|哈喽|哈啰|在吗|在不在|有人吗|"
+    r"早上好|上午好|中午好|下午好|晚上好|晚安|谢谢|多谢|好的|ok|"
+    r"嗯+|哦+|哈+)[呀啊呢吧吗！!。.,，~～\s]*$",
+    re.IGNORECASE,
+)
 
 
 # ---------- 小工具 ----------
@@ -797,7 +805,14 @@ def step(message: str = "", intent: str | None = None, system: str | None = None
     relation = relation if relation in RELATIONS else None
 
     inferred_intent = _infer_intent(text)
-    intent = intent if intent in INTENTS else inferred_intent
+    if intent == "chat":
+        # 上一轮是日常对话时前端会把 intent="chat" 带回来：新句子命中
+        # 明确意图就切过去，否则继续聊，别再退回 need_intent。
+        intent = inferred_intent or ("chat" if text else None)
+    elif intent in INTENTS:
+        pass
+    else:
+        intent = inferred_intent
     # 前端会把上一轮的 intent 一起带回来。daily 答完之后用户问「我最近工作
     # 怎么样」，不能再拿今天的运势顶上；只有这句话还在问日期/运势时才留在
     # daily，否则按新句子重新识别：
@@ -819,22 +834,28 @@ def step(message: str = "", intent: str | None = None, system: str | None = None
             api_key=api_key,
         )
 
+    if not intent:
+        # 空消息或纯寒暄才给入口按钮；用户认真打了一句没命中测算关键词的话
+        # （比如「伤官见官是什么意思」「我是程序员想换工作」），直接进日常
+        # 对话作答，别用同一句「想先问哪一类？」把人挡回来。
+        has_content = bool(re.search(r"[A-Za-z0-9一-龥]", text))
+        if not text or not has_content or GREETING_RE.match(text):
+            return {
+                "status": "need_intent",
+                "message": "想先看哪一类？点一个开始就行，之后我会一句一句问，不用填表。",
+                "options": [
+                    {"value": key, "label": meta["label"], "desc": meta["desc"]}
+                    for key, meta in INTENT_META.items()
+                ],
+            }
+        intent = "chat"
+
     if intent == "chat":
         return _chat_answer(
             text, intent=intent, system=system, slots=slots,
             memories=memories, history=history,
             chart_records=chart_records, api_key=api_key,
         )
-
-    if not intent:
-        return {
-            "status": "need_intent",
-            "message": "想先看哪一类？点一个开始就行，之后我会一句一句问，不用填表。",
-            "options": [
-                {"value": key, "label": meta["label"], "desc": meta["desc"]}
-                for key, meta in INTENT_META.items()
-            ],
-        }
 
     if intent in ("face", "palm"):
         subject = "face" if intent == "face" else "palm"

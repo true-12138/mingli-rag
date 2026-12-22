@@ -76,6 +76,53 @@ def test_need_intent_when_message_has_no_clue():
     assert {option["value"] for option in result["options"]} == set(reading_flow.INTENTS)
 
 
+def test_open_question_without_keywords_goes_to_chat(monkeypatch):
+    """手打的开放式问题不能再被「想先问哪一类？」挡回来。"""
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "test-key")
+    seen = []
+
+    def fake_chat(question, **kwargs):
+        seen.append({"question": question, **kwargs})
+        return {"answer": "「伤官见官」是传统命理里的说法，讲的是格局与官星的关系。"}
+
+    monkeypatch.setattr(chat_reply, "answer", fake_chat)
+    history = [{"role": "user", "content": "今天运势"}]
+    memories = [{"kind": "fact", "key": "birth_time", "value": "1995 年 8 月 20 日"}]
+    result = reading_flow.step(
+        "「伤官见官」到底什么意思？", history=history, memories=memories,
+    )
+    assert result["status"] == "chat"
+    assert result["intent"] == "chat"
+    assert "伤官见官" in result["message"]
+    assert seen[0]["question"] == "「伤官见官」到底什么意思？"
+    assert seen[0]["history"] == history
+    assert seen[0]["memories"] == memories
+
+
+def test_chat_followup_with_carried_intent_keeps_chatting(monkeypatch):
+    """上一轮是 chat 时前端会把 intent='chat' 带回来，追问不能退回 need_intent。"""
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "test-key")
+
+    def fake_chat(question, **kwargs):
+        return {"answer": "两者不一样，伤官佩印多了印星来制。"}
+
+    monkeypatch.setattr(chat_reply, "answer", fake_chat)
+    result = reading_flow.step("那和伤官佩印有什么区别", intent="chat")
+    assert result["status"] == "chat"
+    assert result["intent"] == "chat"
+
+
+def test_chat_intent_yields_when_new_message_hits_a_feature():
+    result = reading_flow.step("帮我看看财运", intent="chat")
+    assert result["status"] == "choose_system"
+    assert result["intent"] == "wealth"
+
+
+def test_empty_message_still_asks_for_intent():
+    result = reading_flow.step("", intent="chat")
+    assert result["status"] == "need_intent"
+
+
 def test_relation_intent_asks_love_or_friendship():
     result = reading_flow.step("想看看", intent="relation")
     assert result["status"] == "choose_relation"
